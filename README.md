@@ -1,44 +1,35 @@
 # Cadet mess dinner planner
 
-Private seating data in Supabase; a dependency-free frontend suitable for GitHub Pages. No cadet names, notes or invitation tokens belong in the repository or static build. `private/` contains the local draft transcription and is ignored by Git.
+Live: https://jackpenny25.github.io/Cadet-Mess-Dinner/
 
-Live site: https://jackpenny25.github.io/Cadet-Mess-Dinner/
+Private seating data in Supabase; dependency-free frontend on GitHub Pages. The public repository and static build contain no cadet roster, passwords, access codes, or permanent-link secrets. Local roster drafts remain in ignored private/.
 
-Source: https://github.com/Jackpenny25/Cadet-Mess-Dinner
+## Access
 
-## Run and publish
+The organiser signs in with a username and password. The server stores a bcrypt password hash and issues a random 12-hour owner session. Only the organiser can edit guests, move seats, save plans or manage access. No email sign-in is used.
 
-Use Node 24. Run `npm test`, `npm run build`, and `npm start`. The preview is at http://127.0.0.1:4173. The static build is in `dist/`.
+Manage access lets the organiser choose a single-use reviewer code and a duration from 1 minute to 7 days. The reviewer enters a name and the code; the timer starts at successful entry. Refreshing the same tab preserves remaining time. Re-entering a used code cannot create another session. Separate codes are needed for separate reviewers.
 
-Create a new GitHub repository, push the source on `main`, and select **GitHub Actions** under Settings → Pages. The included workflow runs the seating tests, builds the frontend, and publishes only `dist/`. The public configuration key in `src/config.js` grants no direct table access.
+Permanent reviewer links have no application expiry and can be reused. Visitors enter a name, then can view and comment. Anyone holding a link can use it until the organiser revokes it. Revocation immediately blocks future API requests for every session created through that link. The organiser can create new links from Manage access; plaintext link secrets are displayed only at creation, so save them then. Service availability still depends on GitHub Pages and Supabase.
 
-## Organiser access
+Names are self-declared, then pinned to sessions for comment attribution. This does not verify a person's identity. Timed-code and owner login endpoints have server-side attempt limits: five failed attempts cause a 15-minute lockout for that login type. A short owner password remains weaker than a longer password despite hashing and rate limiting.
 
-The approved owner email is stored only in the private database settings. Request an email sign-in link, then copy the original email button link into the verification field. The app exchanges its token directly with Supabase; this also works before a custom Auth redirect URL is configured. A template containing a numerical code can use that code instead. Only a verified email matching the owner setting with a current Auth session can manage the dinner.
+## Seating and colours
 
-Before relying on the site, verify the actual owner email delivery and sign-in from the final hosted URL. Owner email delivery and sign-in still need the owner to complete verification. Hosted demo editing, ranks/flights, automatic placement acceptance and generated two-sided card content were checked in the browser.
+The trident has six outer head-table seats facing three prongs, with adjustable counts on both sides and optional end seats. Drag guests to move or swap, or use Select to place for an empty seat. Paint seat areas, set each guest's required area, and choose separation rules. Auto place and suggested improvements require acceptance; save commits the result. Infeasible constraints remain visible.
 
-## Seating and review
+Flight colours use small bars: 1 blue, 2 purple, 3 green, 4 orange. Rank text follows the supplied key: Cdt black, Cpl blue, Sgt green, FS red. The paid-attendance draft contains 61 guests with flights recorded. Ranks remain unconfirmed because the coloured rank sheet has not been supplied. Edit them in guest details once checked.
 
-- Six outer head-table seats face down three prongs. Each prong has seats on both sides and an optional serving-end position in the initial layout. Use Table layout to change counts; paint seats to change the required area. The supplied drawing is represented rotated through 90 degrees.
-- Add or import guests, edit rank/flight/required area and dietary notes, and select names to keep apart. Separation applies symmetrically, with opposite seats included unless disabled.
-- Drag guests onto empty places or occupied places to swap. The keyboard-friendly alternative is Select to place, then an empty seat.
-- Auto place proposes a complete arrangement. Suggestions propose an improving swap or move. Both require acceptance and then Save changes. Impossible rules remain visible; optimisation does not guarantee a global optimum.
-- Create one individual link per reviewer. The first person to enter their name consumes it and starts the server-timed session. Send these separately. These are bearer links, so whoever first receives one can claim it. Names are self-declared and then fixed for that session.
-- Reviewers can read the saved plan and append attributed notes. They cannot move guests, edit guest requirements, save plans or create links. Access checks happen on every API request. A revoked or expired session is denied. The screen refreshes every 20 seconds and clears at expiry.
-- Use Print seating plan for a public display without dietary or private note details. Print name cards creates six 95 × 90 mm folding cards per A4 portrait sheet, ordered by table and seat number, with two faces per card. Use actual size/100%, no browser headers or footers; cut on outer borders and fold on the centre guide. Both print outputs need browser and physical print verification before event use.
+Print seating plan omits dietary and private note details. Print name cards produces two-sided folding cards, six 95 x 90 mm cards per A4 portrait sheet, in table and seat order. Print at actual size with browser headers/footers off; cut outer borders and fold the centre guide. Physical print checks remain necessary.
 
-## Data and security
+## Development and deployment
 
-The dedicated London Supabase project contains private tables with RLS and no direct client grants. An invoker API wrapper delegates to a private, narrowly scoped definer function. Owner access requires confirmed email and an active Supabase session. Reviewer links and sessions use high-entropy random secrets stored as SHA-256 hashes; plaintext invitation secrets are returned only when created. Atomic claiming prevents two browsers consuming the same link. Saves use optimistic version checks. All displayed names and notes are escaped.
+Use Node 24: npm test, npm run build, npm start. Preview: http://127.0.0.1:4173. The included GitHub Actions workflow tests, builds and publishes only dist/. No dependency installation is required.
 
-The security advisor returned only informational notices for RLS tables with no policies. This is intentional: clients have no table privileges, and all access goes through the permission-checked API. See https://supabase.com/docs/guides/database/database-linter?lint=0008_rls_enabled_no_policy.
+Database upgrade history: schema.sql is the original bootstrap; access-codes.sql upgrades it to the current access model. Provision owner credentials separately in private settings, never in public source. The live database already has both changes. Do not rerun either setup script against the configured project. Current permission tests are code-access-tests.sql and roll back all fixtures. Earlier security-tests.sql and owner-tests.sql describe the superseded access model and should not be run after the upgrade.
 
-The SQL files define the schema and repeatable transaction-rolled-back security tests. Apply `schema.sql` only to a fresh dedicated project; it is not a repeatable deployment script. Provision owner settings and initial plan separately without committing personal data.
+All private tables have RLS and no direct client grants. The public invoker wrapper delegates to a private permission-checked function. Access tokens and reviewer codes are stored as SHA-256 hashes, with the owner password bcrypt-hashed. Saves use optimistic version checks; displayed user text is escaped. Session storage is namespaced to this app. The advisor's no-policy notices are intentional for these private, no-grant tables: https://supabase.com/docs/guides/database/database-linter?lint=0008_rls_enabled_no_policy. Supabase Auth's leaked-password setting does not apply to this custom username/code model.
 
-## Verification status
+## Verification
 
-Nine Node tests pass: layout, adjacency, warnings, swaps, unseated guests, feasible optimisation, infeasible capacity, recommendations and CSV validation. Live SQL tests passed for link replay, reviewer write denial, pinned note authorship, expired/revoked sessions, owner access, stale saves and missing Auth sessions. An anonymous network request was rejected by the public API. Build and JavaScript syntax checks passed.
-
-GitHub Pages deployment succeeded and the styled hosted demo was verified. Still pending: real owner email sign-in, reviewer browser end-to-end checks, phone drag/tap behaviour, and visual/physical A4 print checks. A live reviewer test invitation was blocked by automatic approval review because it grants bearer access to the private roster; no live test invitation was created. The coloured rank sheet was not received. The 61 paid names are a draft and all ranks are explicitly unconfirmed.
-
+Nine seating tests pass. Transaction-rolled-back live database checks pass for owner sign-in, stale-save rejection, code replay prevention, reviewer write denial, fixed note authorship, timed expiry, permanent-session behaviour, revocation, logout, attempt limits and direct-table denial. Hosted browser checks for the new access flow are recorded in the delivery chat. Cadet rank assignment awaits the coloured sheet.
