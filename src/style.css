@@ -74,6 +74,21 @@ body { background:#f4f6f7; }
 .status { align-items:center; padding:9px 12px; margin-bottom:16px; }
 .status button { font-size:14px; padding:6px 10px; }
 #save-status { display:inline; color:#355164; }
+.allergy-reminder {
+ display:flex;
+ flex-wrap:wrap;
+ align-items:center;
+ justify-content:space-between;
+ gap:8px 16px;
+ margin-bottom:16px;
+ padding:12px 14px;
+ background:#fff7e6;
+ border:1px solid #d9b478;
+ border-radius:8px;
+}
+.allergy-reminder h2 { margin:0 0 3px; font-size:16px; }
+.allergy-reminder p, .allergy-reminder ul { margin:4px 0; font-size:14px; }
+.allergy-reminder ul { padding-inline-start:20px; }
 .more-actions { position:relative; }
 .more-actions summary { border:1px solid #cfdae2; padding:9px 12px; border-radius:7px; background:white; font-weight:500; }
 .more-menu { position:absolute; z-index:5; right:0; top:calc(100% + 5px); min-width:190px; display:grid; gap:5px; padding:8px; border:1px solid #cfdae2; border-radius:8px; background:white; box-shadow:0 9px 24px #17384a20; }
@@ -129,6 +144,7 @@ body { background:#f4f6f7; }
 .seat .seat-lock { position:absolute; right:3px; top:2px; font-size:9px; }
 .seat:not(.invalid) { border-top-width:1px; }
 .seat.allergy-seat:not(.invalid) { border-top:2px solid #aa7929; }
+.seat.provisional-chair { background:#fff7e6; border:1px dashed #a67835; }
 .seat.empty-seat { background:#f8fafb; border-style:dashed; color:#486478; justify-content:center; }
 .room-tables { position:absolute; inset:0; width:100%; height:100%; color:#233d4c; fill:currentColor; pointer-events:none; }
 .room-label { position:absolute; line-height:22px; text-align:center; font-size:clamp(.8125rem, calc(.65rem + .28vw), 1rem); font-weight:650; pointer-events:none; }

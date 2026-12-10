@@ -84,10 +84,13 @@ function seatMarkup(seat, person, flagged, owner) {
  const locked = seat.locked || fixedCentre;
  const active = movingTopSeats ? firstTopSeat === seat.id : Boolean(person && person.id === selected);
  const label = person ? personLabel(person) : `Empty chair ${seat.id}`;
+ const provisional = plan.provisionalAllergySeats?.includes(seat.id);
+ const accessibleLabel = owner && provisional ? `${label} · Temporary allergy place` : label;
  const flight = person?.flight && person.flight !== 'HQ'
   ? `<span class="flight f${esc(person.flight)}" aria-hidden="true"></span>` : '';
- return `<button class="seat ${seat.zone === 'service' ? 'allergy-seat' : ''} ${person ? 'occupied' : 'empty-seat'} ${flagged ? 'invalid' : ''} ${active ? 'selected' : ''}${owner && locked ? ' fixed-chair' : ''}"
-  id="seat-${esc(seat.id)}" data-seat="${esc(seat.id)}" aria-label="${esc(label)}" title="${esc(label)}"
+ return `<button class="seat ${seat.zone === 'service' && !provisional ? 'allergy-seat' : ''} ${owner && provisional ? 'provisional-chair' : ''}
+  ${person ? 'occupied' : 'empty-seat'} ${flagged ? 'invalid' : ''} ${active ? 'selected' : ''}${owner && locked ? ' fixed-chair' : ''}"
+  id="seat-${esc(seat.id)}" data-seat="${esc(seat.id)}" aria-label="${esc(accessibleLabel)}" title="${esc(accessibleLabel)}"
   ${person && owner && !locked && !movingTopSeats ? 'draggable="true"' : ''}>
   ${person ? `${flight}<strong class="rank-${esc(person.rank)}">${esc(label)}</strong>` : '<span>Empty</span>'}
   ${owner && locked ? '<span class="seat-lock" title="Fixed chair" aria-label="Fixed chair">🔒</span>' : ''}
@@ -169,6 +172,22 @@ function tableMarkup(room, chairMarkup) {
  </div>`;
 }
 
+function allergyReminder(people) {
+ const pending = plan.provisionalAllergySeats || [];
+ if (!pending.length) return '';
+ const places = pending.map(id => {
+  const seat = plan.seats.find(place => place.id === id);
+  const guest = people.get(plan.assignments[id]);
+  const position = seat ? `${seat.table} · ${id}` : id;
+  return `<li>${esc(position)} · ${guest ? esc(personLabel(guest)) : 'Unassigned'} (temporary)</li>`;
+ }).join('');
+ return `<aside class="allergy-reminder" aria-labelledby="allergy-reminder-title">
+  <div><h2 id="allergy-reminder-title">Confirm ${pending.length} allergy places</h2>
+   <p>Replace these placeholders with the confirmed guests once you know their names.</p><ul>${places}</ul></div>
+  <button id="review-allergies">Review allergy places</button>
+ </aside>`;
+}
+
 function render() {
  roomResize.disconnect();
  if (!role) return login();
@@ -209,6 +228,7 @@ function render() {
    ${owner ? '<span id="save-status" role="status"></span><button id="retry-save" hidden>Retry save</button>' : '<span></span>'}
    <button id="warnings" ${warnings.length ? '' : 'hidden'}>View issues</button>${owner ? '<button id="recommend">Suggest a move</button>' : ''}
   </div>
+  ${owner ? allergyReminder(people) : ''}
   <div class="workspace">
    <aside>
     <details class="panel sidebar-panel" id="guest-panel" ${(guestsExpanded ?? !smallScreen.matches) ? 'open' : ''}>
@@ -276,6 +296,7 @@ function render() {
   $('#retry-save').onclick = save;
   updateSaveStatus();
   $('#auto').onclick = autoPlace;
+  if ($('#review-allergies')) $('#review-allergies').onclick = autoPlace;
   $('#share').onclick = share;
   $('#placards').onclick = () => printView(true);
   $('#add').onclick = () => details();
@@ -317,6 +338,7 @@ function render() {
   element.onclick = () => {
    if (owner && movingTopSeats) selectTopSeat(seat);
    else if (owner && paint) {
+    if (plan.provisionalAllergySeats?.includes(seat.id)) return toast('Review the allergy places before repainting this chair.');
     const seats = plan.seats.map(place => place.id === seat.id ? {...place, zone:paint} : place);
     update({...plan, seats});
    } else if (owner && selected && selected !== person) placeGuest(selected, seat.id);
@@ -371,6 +393,11 @@ function filterGuests() {
 }
 
 function emptyChair(seat) {
+ if (plan.provisionalAllergySeats?.includes(seat.id)) {
+  dialog('Temporary allergy place', '<p>This chair is reserved while you confirm who needs it.</p><button id="review-empty-chair">Review allergy places</button>');
+  $('#review-empty-chair').onclick = autoPlace;
+  return;
+ }
  dialog('Empty chair', `<p>${esc(seat.table)} · ${esc(seat.id)} · ${esc(zoneLabels[seat.zone])}</p>
   <button id="remove-chair">Remove chair</button>`);
  $('#remove-chair').onclick = () => {
@@ -427,7 +454,9 @@ function details(id) {
  const seat = id ? guestSeat(plan, id) : undefined;
  const fixedCentre = plan.centreGuests?.includes(id);
  const separation = new Set(person.avoid || []);
- const seatInfo = seat ? `<p class="muted">${esc(seat.table)} · ${esc(seat.id)} · ${esc(zoneLabels[seat.zone])}</p>` : '';
+ const provisional = seat && plan.provisionalAllergySeats?.includes(seat.id);
+ const zone = provisional ? owner ? 'Temporary allergy place' : 'Main area' : zoneLabels[seat?.zone];
+ const seatInfo = seat ? `<p class="muted">${esc(seat.table)} · ${esc(seat.id)} · ${esc(zone)}</p>` : '';
  dialog(id ? personLabel(person) : 'Add guest', `${seatInfo}${owner ? `<form id="personForm">
   <label>Name<input name="name" required maxlength="120" value="${esc(person.name)}"></label>
   <div class="form-row">
@@ -751,6 +780,7 @@ function chooseAllergyGuests(eligible, selectedGuests) {
  dialog('Auto place · Allergy seating', `
   <form id="allergy-form">
    <p>${demo ? 'Preview the compact layout for your demo guests.' : 'Choose the four guests who need allergy seating. The preview puts one at each prong tip and one beside the far-left tip.'}</p>
+   ${plan.provisionalAllergySeats?.length ? '<p>The two temporary places stay flagged until you accept a preview with all four confirmed guests.</p>' : ''}
    ${!demo ? `<p id="allergy-count" role="status"></p>
     <div id="allergy-selected" class="guest-picker-selected"></div>
     <label>Find a guest<input id="allergy-search" type="search" autocomplete="off" placeholder="Type a name"></label>
@@ -824,7 +854,7 @@ function layoutGraphic(room, named = false) {
    else lines.push(word);
    return lines;
   }, []);
-  const allergySeat = named && seat.zone === 'service';
+  const allergySeat = named && seat.zone === 'service' && !room.provisionalAllergySeats?.includes(seat.id);
   return `<g transform="translate(${Number(seat.x)},${Number(seat.y)})">
    <rect width="${chairWidth}" height="${chairHeight}" rx="7" fill="${allergySeat ? '#fff0d4' : 'white'}" stroke="${allergySeat ? '#aa7929' : '#8299a6'}"/>
    ${named ? lines.slice(0, 3).map((line, index) => `<text x="${chairWidth / 2}" y="${18 + 12 * index}" text-anchor="middle" font-size="11">${esc(line)}</text>`).join('') : ''}
