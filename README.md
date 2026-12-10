@@ -2,6 +2,10 @@
 
 Private seating data in Supabase; a dependency-free frontend suitable for GitHub Pages. No cadet names, notes or invitation tokens belong in the repository or static build. `private/` contains the local draft transcription and is ignored by Git.
 
+Live site: https://jackpenny25.github.io/Cadet-Mess-Dinner/
+
+Source: https://github.com/Jackpenny25/Cadet-Mess-Dinner
+
 ## Run and publish
 
 Use Node 24. Run `npm test`, `npm run build`, and `npm start`. The preview is at http://127.0.0.1:4173. The static build is in `dist/`.
@@ -12,7 +16,7 @@ Create a new GitHub repository, push the source on `main`, and select **GitHub A
 
 The approved owner email is stored only in the private database settings. Request an email sign-in link, then copy the original email button link into the verification field. The app exchanges its token directly with Supabase; this also works before a custom Auth redirect URL is configured. A template containing a numerical code can use that code instead. Only a verified email matching the owner setting with a current Auth session can manage the dinner.
 
-Before relying on the site, verify the actual owner email delivery and sign-in from the final hosted URL. Owner email delivery and the browser interface have not yet been verified.
+Before relying on the site, verify the actual owner email delivery and sign-in from the final hosted URL. Owner email delivery and sign-in still need the owner to complete verification. Hosted demo editing, ranks/flights, automatic placement acceptance and generated two-sided card content were checked in the browser.
 
 ## Seating and review
 
@@ -36,4 +40,5 @@ The SQL files define the schema and repeatable transaction-rolled-back security 
 
 Nine Node tests pass: layout, adjacency, warnings, swaps, unseated guests, feasible optimisation, infeasible capacity, recommendations and CSV validation. Live SQL tests passed for link replay, reviewer write denial, pinned note authorship, expired/revoked sessions, owner access, stale saves and missing Auth sessions. An anonymous network request was rejected by the public API. Build and JavaScript syntax checks passed.
 
-Still pending: GitHub repository creation/Pages deployment, real owner email sign-in, browser end-to-end checks, phone drag/tap behaviour, and visual/physical A4 print checks. The coloured rank sheet was not received. The 61 paid names are a draft and all ranks are explicitly unconfirmed.
+GitHub Pages deployment succeeded and the styled hosted demo was verified. Still pending: real owner email sign-in, reviewer browser end-to-end checks, phone drag/tap behaviour, and visual/physical A4 print checks. A live reviewer test invitation was blocked by automatic approval review because it grants bearer access to the private roster; no live test invitation was created. The coloured rank sheet was not received. The 61 paid names are a draft and all ranks are explicitly unconfirmed.
+
