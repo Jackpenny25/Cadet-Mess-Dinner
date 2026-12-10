@@ -1,7 +1,7 @@
 import {accessMenu} from './access-menu.js';
 import {arrangeWithLocks, blank, centreSeats, guestSeat, issues, move, optimise, parseRoster, rankCorrections,
  ranks, recommendation, reconfigureSeats, reservedCentreSeat, rosterNameKey, setCentreGuests, swapTopSeats, zoneLabels} from './planner.js';
-import {chairHeight, chairWidth, fitFurniture, furnitureCounts, prongs, roomWidth} from './furniture.js';
+import {chairHeight, chairWidth, fitFurniture, furnitureCounts, joinedRoom, prongs, roomWidth, tridentDrawing} from './furniture.js';
 import {config} from './config.js';
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let plan=blank(),version=0,role='',comments=[],invites=[],selected='',paint='',demo=false,dirty=false,busy=false,expiry=null,suggestion=null,rejected='',reviewLink=sessionStorage.getItem('dinner:reviewLink')||'',reviewName=sessionStorage.getItem('dinner:reviewName')||'';
@@ -17,11 +17,11 @@ async function rpc(action,payload={}){return api('/rest/v1/rpc/dinner_api',{acti
 function clear(){reviewSession='';sessionStorage.removeItem('dinner:reviewSession');plan=blank();comments=[];role='';expiry=null;selected='';suggestion=null;movingTopSeats=false;firstTopSeat='';$('#printout')?.remove();$('#room-preview')?.close();render();}
 function login(){
  $('#app').innerHTML=`<main class="welcome"><div class="crest">2427 <span>SEATING STUDIO</span></div><h1>A place for everyone.</h1><p>Plan the mess dinner, resolve seating issues and bring the flights together.</p><h2>${reviewLink?'Permanent review link':'Reviewer access'}</h2><form id="reviewLogin"><label>Your name<input name="name" required minlength="2" maxlength="100" autocomplete="name"></label>${reviewLink?'':'<label>Your access code<input name="code" required minlength="4" maxlength="64" autocomplete="off"></label>'}<p class="muted">${reviewLink?'This link does not expire. Enter your name so comments show who wrote them.':'Your code is single-use. The timer starts when you enter the plan.'}</p><button class="primary">Open seating plan</button></form><details><summary>Organiser sign-in</summary><form id="ownerLogin"><label>Username<input name="username" required autocomplete="username" value="Jack"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><button class="primary">Sign in as organiser</button></form></details><p class="muted">Only the organiser can move guests. Reviewers can view and comment.</p><button id="demo">Explore demonstration</button></main>`;
- $('#demo').onclick=()=>{demo=true;role='owner';plan=blank();render();};
+ $('#demo').onclick=()=>{demo=true;role='owner';plan=fitFurniture(blank());render();};
  async function enter(e,owner){e.preventDefault();const f=new FormData(e.target),b=e.target.querySelector('button');b.disabled=true;try{const data=await rpc(owner?'owner_login':reviewLink?'link_login':'code_login',owner?{username:f.get('username'),password:f.get('password')}:{name:f.get('name'),code:f.get('code'),link:reviewLink});reviewSession=data.session;reviewName=data.name;sessionStorage.setItem('dinner:reviewSession',reviewSession);sessionStorage.setItem('dinner:reviewName',reviewName);await load();if(role==='reviewer')guide();}catch(err){toast(err.message);b.disabled=false;}}
  $('#reviewLogin').onsubmit=e=>enter(e,false);$('#ownerLogin').onsubmit=e=>enter(e,true);
 }
-async function load(){try{if(!reviewSession)return login();const data=await rpc('read');plan=data.plan;version=data.version;role=data.role;comments=data.comments||[];expiry=data.expires;dirty=false;render();}catch(e){clear();login();toast(e.message);}}
+async function load(){try{if(!reviewSession)return login();const data=await rpc('read');plan=joinedRoom(data.plan);version=data.version;role=data.role;comments=data.comments||[];expiry=data.expires;dirty=false;render();}catch(e){clear();login();toast(e.message);}}
 function update(next){plan=next;dirty=true;rejected='';suggestion=null;render();clearTimeout(suggestTimer);suggestTimer=setTimeout(()=>{if(role==='owner'&&issues(plan).length){suggestion=recommendation(plan);if(suggestion)toast('A seating improvement is available. Select Suggest a move to review it.');}},500);}
 function personLabel(p){return `${p.rank==='Cdt'?'':p.rank+' '}${p.name}`;}
 function seatMarkup(seat, person, flagged, owner, roomMap) {
@@ -42,16 +42,21 @@ function roomHeight(room) {
  return Math.max(260, ...room.seats.map(seat => seat.y + 110), ...room.tables.map(table => table.y + table.height + 45));
 }
 
+function drawTables(room) {
+ const {outline, seams, labels} = tridentDrawing(room.tables);
+ return `<g class="table-drawing">
+  <path d="${outline}" fill="#d8e3e9" stroke="#7c95a4"/>
+  ${seams.map(([x1, y1, x2, y2]) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#a8bfcd"/>`).join('')}
+  ${labels.map(label => `<text x="${label.x}" y="${label.y}" text-anchor="middle" dominant-baseline="central"
+   font-weight="600" font-size="${label.text === 'Top table' ? 17 : 13}">${esc(label.text)}</text>`).join('')}
+ </g>`;
+}
+
 function roomMarkup(room, chairMarkup) {
+ const height = roomHeight(room);
  return `<div class="map-scroll" tabindex="0" aria-label="Room map, scroll to see all tables">
-  <div class="map room-map" style="height:${roomHeight(room)}px">
-   ${room.tables.map(table => `<div class="table-surface ${table.id === 'head' ? 'head-surface' : ''}"
-    style="left:${table.x / 10}%;top:${Number(table.y)}px;width:${table.width / 10}%;height:${Number(table.height)}px">
-    ${table.id === 'head' ? '' : table.type === 'double' ? 'Double' : 'Single'}
-   </div>`).join('')}
-   <span class="room-label">Top table</span>
-   ${prongs.filter(prong => room.tables.some(table => table.group === prong))
-    .map(prong => `<span class="prong-label" style="left:${20 + 30 * prongs.indexOf(prong)}%">${prong}</span>`).join('')}
+  <div class="map room-map" style="height:${height}px">
+   <svg class="room-tables" viewBox="0 0 ${roomWidth} ${height}" preserveAspectRatio="none" aria-hidden="true">${drawTables(room)}</svg>
    ${room.seats.map(seat => chairMarkup(seat, true)).join('')}
   </div>
  </div>`;
@@ -65,11 +70,11 @@ function tableMarkup(room, chairMarkup) {
  return `<div class="tables-view">
   <label class="table-picker">Table<select id="table-picker">${groups.map(group =>
    `<option ${group === focusTable ? 'selected' : ''}>${group}</option>`).join('')}</select></label>
-  ${units.map((unit, index) => {
+  ${units.map(unit => {
    const table = room.tables.find(table => table.id === unit);
    const chairs = seats.filter(seat => seat.unit === unit);
    return `<section class="table-card">
-    <h3>${unit === 'head' ? 'Top table' : `Table ${index + 1} · ${table.type === 'double' ? 'Double' : 'Single'}`}</h3>
+    <h3>${unit === 'head' ? 'Top table' : `Table ${table.number} · ${table.type === 'double' ? 'Double' : 'Single'}`}</h3>
     <div class="chair-list ${unit === 'head' ? 'head-chairs' : ''}">${chairs.map(seat => chairMarkup(seat, false)).join('')}</div>
    </section>`;
   }).join('')}
@@ -83,7 +88,7 @@ function render() {
  const flagged = new Set(warnings.flatMap(warning => [warning.person, warning.other]).filter(Boolean));
  const people = new Map(plan.people.map(person => [person.id, person]));
  if (!people.has(selected)) selected = '';
- const room = Array.isArray(plan.tables) ? plan : fitFurniture(plan);
+ const room = joinedRoom(plan);
  const showRoom = mapView === 'room' || (!mapView && !smallScreen.matches);
  const mapScroll = $('.map-scroll');
  const mapOffset = [mapScroll?.scrollLeft || 0, mapScroll?.scrollTop || 0];
@@ -463,7 +468,7 @@ function editLayout() {
    <label>Top-table chairs<input name="top" type="number" min="1" max="10" value="${plan.seats.filter(seat => seat.side === 'top').length}"></label>
    <label>Available double tables<input name="doubles" type="number" min="0" max="40" placeholder="No limit" value="${esc(plan.doubleLimit ?? '')}"></label>
   </div>
-  <p class="muted">Double tables seat six and squares seat four. The top table uses one side and is centred across the room.</p>
+  <p class="muted">The tables join in a trident. Each double has room for two chairs per side and each square has room for one per side. Chairs at the tips are optional.</p>
   <div class="form-row">
    <label>Centre left<select name="centreLeft">${centreOptions(plan.centreGuests?.[0])}</select></label>
    <label>Centre right<select name="centreRight">${centreOptions(plan.centreGuests?.[1])}</select></label>
@@ -618,14 +623,6 @@ async function share(){return accessMenu({rpc,dialog,toast,esc,demo,dirty});}
 function guide(){dialog('NCO quick guide','<ol><li>Enter your name and the code Jack gave you, or open the permanent review link and enter your name. Codes are single-use and timed; permanent links have no expiry.</li><li>Click a guest to see their area, dietary requirements and notes.</li><li>Add observations under that guest, or use General issues for wider questions. Your name and time appear on each note.</li><li>The organiser controls seating. Red cards indicate a seating rule to resolve.</li><li>A timed session closes when its duration ends. Ask Jack for a new code if needed. Permanent links continue to work unless Jack revokes them.</li></ol>');}
 function layoutGraphic(room, named = false) {
  const people = named ? new Map(room.people.map(person => [person.id, person])) : null;
- const tables = room.tables.map(table => {
-  const x = Number(table.x);
-  const y = Number(table.y);
-  const width = Number(table.width);
-  const height = Number(table.height);
-  return `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="8" fill="#dce7ed" stroke="#7c95a4"/>
-   ${table.id !== 'head' ? `<text x="${x + width / 2}" y="${y + height / 2 + 5}" text-anchor="middle">${table.type === 'double' ? 'Double' : 'Single'}</text>` : ''}`;
- }).join('');
  const chairs = room.seats.map(seat => {
   const person = people?.get(room.assignments[seat.id]);
   const label = person ? personLabel(person) : 'Empty';
@@ -643,15 +640,13 @@ function layoutGraphic(room, named = false) {
  }).join('');
  return `<svg class="layout-graphic" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${roomWidth} ${roomHeight(room)}"
   role="img" aria-label="${named ? 'Seating plan' : 'Table and chair layout without names'}" font-family="Arial, sans-serif" font-size="14" fill="#233d4c">
-  ${tables}<text x="500" y="144" text-anchor="middle" font-size="18">Top table</text>
-  ${prongs.map((group, index) => room.tables.some(table => table.group === group)
-   ? `<text x="${200 + 300 * index}" y="200" text-anchor="middle" font-size="17">${group}</text>` : '').join('')}
+  ${drawTables(room)}
   ${chairs}
  </svg>`;
 }
 
 function openRoomPreview() {
- const room = Array.isArray(plan.tables) ? plan : fitFurniture(plan);
+ const room = joinedRoom(plan);
  const preview = document.createElement('dialog');
  preview.id = 'room-preview';
  preview.setAttribute('aria-labelledby', 'room-preview-title');
@@ -698,7 +693,7 @@ function printView(cards, layoutOnly = false) {
  $('#printout')?.remove();
  const section = document.createElement('section');
  section.id = 'printout';
- const room = Array.isArray(plan.tables) ? plan : fitFurniture(plan);
+ const room = joinedRoom(plan);
  if (cards) {
   const top = room.seats.filter(seat => seat.side === 'top').sort((a, b) => a.index - b.index);
   const prongs = room.seats.filter(seat => seat.side !== 'top');
@@ -740,7 +735,7 @@ setInterval(async () => {
  try {
   const data = await rpc('read');
   if (!canRefresh()) return;
-  plan = data.plan;
+  plan = joinedRoom(data.plan);
   version = data.version;
   comments = data.comments;
   expiry = data.expires;

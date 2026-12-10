@@ -1,7 +1,16 @@
+const head = 'Top table';
 export const prongs = ['Prong 1', 'Prong 2', 'Prong 3'];
 export const roomWidth = 1000;
 export const chairWidth = 86;
 export const chairHeight = 52;
+const tableWidth = 86;
+const headY = 106;
+const headHeight = 62;
+const headWidth = 800;
+
+export function joinedRoom(plan) {
+ return plan.joinedTables ? plan : fitFurniture(plan);
+}
 
 function tableOptions(places, doubleCapacity, singleCapacity) {
  const options = [];
@@ -19,8 +28,9 @@ export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null) {
  }
  const top = plan.seats.filter(seat => seat.side === 'top').sort((a, b) => a.index - b.index);
  const groups = prongs.map(prong => plan.seats.filter(seat => seat.table === prong));
- const needs = [top.length, ...groups.map(seats => seats.length && seats.length + Number(!seats.some(seat => seat.side === 'end')))];
- const options = needs.map((places, index) => index === 0 ? tableOptions(places, 2, 1) : tableOptions(places, 6, 4));
+ const sideChairs = groups.map(seats => seats.filter(seat => seat.side !== 'end').length);
+ const options = [tableOptions(top.length, 2, 1), ...sideChairs.map((count, index) =>
+  tableOptions(groups[index].length ? Math.max(1, count) : 0, 4, 2))];
  let best;
  let bestCost = Infinity;
  for (const head of options[0]) {
@@ -42,12 +52,12 @@ export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null) {
  }
 
  const tables = [];
- const step = Math.min(104, 880 / top.length);
- const surfaceWidth = (best[0].doubles * 2 + best[0].singles) * step;
- let x = (roomWidth - surfaceWidth) / 2;
+ const step = Math.min(104, headWidth / top.length);
+ const headCapacity = best[0].doubles * 2 + best[0].singles;
+ let x = (roomWidth - headWidth) / 2;
  for (const type of tableTypes(best[0])) {
-  const width = step * (type === 'double' ? 2 : 1);
-  tables.push({group:'Top table', id:'head', type, x, y:106, width, height:62});
+  const width = headWidth * (type === 'double' ? 2 : 1) / headCapacity;
+  tables.push({group:head, id:'head', type, x, y:headY, width, height:headHeight});
   x += width;
  }
  const seats = top.map((seat, index) => ({
@@ -55,47 +65,58 @@ export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null) {
   x:roomWidth / 2 + (index - (top.length - 1) / 2) * step - chairWidth / 2, y:38
  }));
  groups.forEach((group, index) => {
+  if (!group.length) return;
   const centre = 200 + 300 * index;
   const end = group.find(seat => seat.side === 'end');
+  const sides = group.filter(seat => seat !== end);
   const types = tableTypes(best[index + 1]);
-  const capacity = types.map(type => type === 'double' ? 6 : 4);
-  if (capacity.length && !end) capacity[capacity.length - 1]--;
-  const occupied = capacity.map(() => 0);
-  for (let remaining = group.length; remaining > 0;) {
-   capacity.forEach((places, table) => {
-    if (remaining && occupied[table] < places) {
-     occupied[table]++;
-     remaining--;
-    }
-   });
-  }
-  const slots = [];
-  let distal;
-  let y = 270;
+  let row = 0;
+  let place = 0;
+  let y = headY + headHeight;
+  let unit;
   for (const [number, type] of types.entries()) {
-   const height = type === 'double' ? 146 : 86;
-   const unit = `prong-${index + 1}-table-${number + 1}`;
-   tables.push({group:prongs[index], id:unit, type, number:number + 1, x:centre - 43, y, width:86, height});
-   const chair = (position, row, centreX, centreY) =>
-    ({unit, chair:position, row, x:centreX - chairWidth / 2, y:centreY - chairHeight / 2});
-   const north = chair('north', 0, centre, y - 37);
    const rows = type === 'double' ? 2 : 1;
-   const sides = [];
-   for (let row = 0; row < rows; row++) {
-    const centreY = y + height * (row + .5) / rows;
-    sides.push(chair('left', row, centre - 98, centreY), chair('right', row, centre + 98, centreY));
+   const height = rows * tableWidth;
+   unit = `prong-${index + 1}-table-${number + 1}`;
+   tables.push({group:prongs[index], id:unit, type, number:number + 1, x:centre - tableWidth / 2,
+    y, width:tableWidth, height});
+   for (let local = 0; local < rows; local++, row++) {
+    const chairY = y + tableWidth * (local + .5) - chairHeight / 2;
+    for (const [chair, offset] of [['left', -98], ['right', 98]]) {
+     const seat = sides[place++];
+     if (seat) seats.push({...seat, unit, chair, row:local, prongRow:row,
+      x:centre + offset - chairWidth / 2, y:chairY});
+    }
    }
-   const south = chair('south', rows - 1, centre, y + height + 37);
-   const last = number === types.length - 1;
-   const selected = new Set([...sides, north, ...(!last ? [south] : [])].slice(0, occupied[number] - Number(last && Boolean(end))));
-   slots.push(...[north, ...sides, south].filter(slot => selected.has(slot)));
-   if (last) distal = south;
-   y += height + 158;
+   y += height;
   }
-  group.filter(seat => seat !== end).forEach((seat, index) => seats.push({...seat, ...slots[index]}));
-  if (end) seats.push({...end, ...distal});
+  if (end) seats.push({...end, unit, chair:'south', prongRow:row - 1,
+   x:centre - chairWidth / 2, y:y + 37 - chairHeight / 2});
  });
- return {...plan, seats, tables, doubleLimit};
+ return {...plan, seats, tables, doubleLimit, joinedTables:true};
+}
+
+export function tridentDrawing(tables) {
+ const top = tables.filter(table => table.group === head);
+ const left = Number(top[0].x);
+ const right = Math.round(Number(top.at(-1).x) + Number(top.at(-1).width));
+ const y = Number(top[0].y);
+ const join = y + Number(top[0].height);
+ const branches = prongs.map(group => tables.filter(table => table.group === group));
+ const seams = top.slice(1).map(table => [Number(table.x), y, Number(table.x), join]);
+ const labels = [{text:head, x:(left + right) / 2, y:(y + join) / 2}];
+ let outline = `M${left} ${y} H${right} V${join}`;
+ for (const branch of branches.reverse()) {
+  if (!branch.length) continue;
+  const first = branch[0];
+  const start = Number(first.x);
+  const end = start + Number(first.width);
+  const bottom = Number(branch.at(-1).y) + Number(branch.at(-1).height);
+  outline += ` H${end} V${bottom} H${start} V${join}`;
+  seams.push(...branch.slice(1).map(table => [start, Number(table.y), end, Number(table.y)]));
+  labels.push({text:first.group, x:(start + end) / 2, y:join + Math.min(35, (bottom - join) / 2)});
+ }
+ return {outline:`${outline} H${left} Z`, seams, labels};
 }
 
 function tableTypes({doubles, singles}) {

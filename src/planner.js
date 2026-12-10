@@ -128,6 +128,11 @@ export function guestSeat(plan, person) {
 export function neighbours(a, b, opposite = true) {
  if (!a || !b || a.table !== b.table || a.id === b.id) return false;
  if (a.side === 'top') return Math.abs(a.index - b.index) === 1;
+ if (Number.isInteger(a.prongRow) && Number.isInteger(b.prongRow)) {
+  const distance = Math.abs(a.prongRow - b.prongRow);
+  if (a.chair === 'south' || b.chair === 'south') return distance === 0;
+  return a.chair === b.chair ? distance === 1 : opposite && distance === 0;
+ }
  if (a.unit && b.unit) {
   if (a.unit !== b.unit) return false;
   if (a.chair === 'north' || b.chair === 'north') return a.row === 0 && b.row === 0;
@@ -139,8 +144,7 @@ export function neighbours(a, b, opposite = true) {
 }
 
 function explicitConflict(a, b, opposite) {
- if (a.unit && b.unit && a.unit !== 'head') return a.unit === b.unit;
- return neighbours(a, b, opposite);
+ return (a.unit && b.unit && a.unit !== 'head' && a.unit === b.unit) || neighbours(a, b, opposite);
 }
 
 export function issues(plan) {

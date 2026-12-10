@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeWithLocks, blank, centreSeats, issues, layout, move, optimise, reconfigureSeats,
+import {arrangeWithLocks, blank, centreSeats, issues, layout, move, neighbours, optimise, reconfigureSeats,
  score, setCentreGuests, swapTopSeats} from '../src/planner.js';
-import {chairWidth, fitFurniture, roomWidth} from '../src/furniture.js';
+import {chairWidth, fitFurniture, joinedRoom, roomWidth, tridentDrawing} from '../src/furniture.js';
 
 const guest = (id, area = 'main', flight = '', avoid = []) => ({id, name:id, area, flight, avoid});
 const random = () => {
@@ -21,8 +21,8 @@ test('the room planner prefers doubles and fits available tables without losing 
   if (limit === null) assert.equal(doubles.length, room.tables.length);
   else assert.equal(doubles.length, limit);
   for (const table of room.tables.filter(table => table.id !== 'head')) {
-   const count = room.seats.filter(seat => seat.unit === table.id).length;
-   assert.ok(count <= (table.type === 'double' ? 6 : 4));
+   const sideChairs = room.seats.filter(seat => seat.unit === table.id && seat.chair !== 'south');
+   assert.ok(sideChairs.length <= (table.type === 'double' ? 4 : 2));
   }
   assert.equal(room.seats.find(seat => seat.id === '1-12').chair, 'south');
   assert.equal(room.seats.find(seat => seat.id === '1-12').zone, 'service');
@@ -52,17 +52,19 @@ test('named separations take priority on a physical table while same-flight grou
  const plan = fitFurniture({...blank(), seats:layout([12, 0, 0], 6, ['main', '', ''])});
  plan.people = [guest('a', 'main', '1', ['c']), guest('b', 'main', '1'),
   guest('c', 'main', '2'), guest('d', 'main', '2')];
- const [first, second, third, fourth, fifth, sixth, seventh, eighth] =
-  plan.seats.filter(seat => seat.table === 'Prong 1');
- const grouped = {...plan, assignments:{[first.id]:'a', [second.id]:'b', [seventh.id]:'c', [eighth.id]:'d'}};
- const mixed = {...plan, assignments:{[first.id]:'a', [seventh.id]:'b', [eighth.id]:'c', [second.id]:'d'}};
+ const chairs = plan.seats.filter(seat => seat.table === 'Prong 1');
+ const [first, second, third, fourth, fifth] = chairs;
+ const [ninth, tenth] = chairs.slice(8);
+ const grouped = {...plan, assignments:{[first.id]:'a', [second.id]:'b', [ninth.id]:'c', [tenth.id]:'d'}};
+ const mixed = {...plan, assignments:{[first.id]:'a', [tenth.id]:'b', [ninth.id]:'c', [second.id]:'d'}};
  assert.ok(score(mixed) < score(grouped));
- const conflict = {...plan, assignments:{[first.id]:'a', [sixth.id]:'c', [seventh.id]:'b', [fourth.id]:'d'}};
- assert.equal(issues(conflict).filter(issue => issue.type === 'separation').length, 1);
+ const crossSeam = {...plan, assignments:{[third.id]:'a', [fifth.id]:'c', [ninth.id]:'b', [fourth.id]:'d'}};
+ assert.equal(issues(crossSeam).filter(issue => issue.type === 'separation').length, 1);
  const placed = optimise(plan, random());
  assert.deepEqual(issues(placed), []);
  assert.equal(Object.keys(placed.assignments).length, 4);
- assert.ok(third.unit === fifth.unit);
+ assert.notEqual(third.unit, fifth.unit);
+ assert.ok(neighbours(third, fifth));
 });
 
 test('removed empty chairs stay absent when applying the same counts, including an occupied prong end', () => {
@@ -77,4 +79,25 @@ test('removed empty chairs stay absent when applying the same counts, including 
  assert.equal(updated.seats.find(seat => seat.id === '1-17').chair, 'south');
  const locked = {...updated, seats:updated.seats.map(seat => seat.id === '1-17' ? {...seat, locked:true} : seat)};
  assert.throws(() => arrangeWithLocks(locked, fitFurniture(locked, 0)), /Unlock seat 1-17/);
+});
+
+test('old floor plans open as a connected trident with seams for both table types', () => {
+ const legacy = {...blank(), seats:layout([11, 12, 13]), tables:[{type:'double'}]};
+ const room = joinedRoom({...legacy, doubleLimit:4});
+ assert.equal(joinedRoom(room), room);
+ assert.deepEqual(room.assignments, legacy.assignments);
+ const head = room.tables.find(table => table.group === 'Top table');
+ const joinY = head.y + head.height;
+ for (const prong of ['Prong 1', 'Prong 2', 'Prong 3']) {
+  const units = room.tables.filter(table => table.group === prong);
+  assert.equal(units[0].y, joinY);
+  units.slice(1).forEach((unit, index) => assert.equal(unit.y, units[index].y + units[index].height));
+  assert.equal(room.seats.filter(seat => seat.table === prong && seat.chair === 'south').length, 1);
+ }
+ const drawing = tridentDrawing(room.tables);
+ assert.equal(drawing.labels.length, 4);
+ assert.equal(drawing.seams.length, room.tables.length - 4);
+ assert.match(drawing.outline, /^M100 106 H900 V168 .* H100 Z$/);
+ assert.ok(room.tables.some(table => table.type === 'single'));
+ assert.equal(room.tables.filter(table => table.type === 'double').length, 4);
 });
