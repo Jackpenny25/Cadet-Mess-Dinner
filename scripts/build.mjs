@@ -1,8 +1,24 @@
-import {mkdir,copyFile,cp,readFile,writeFile} from 'node:fs/promises';
+import {copyFile, cp, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-await mkdir('dist',{recursive:true});
-const version=async path=>createHash('sha256').update(await readFile(path)).digest('hex').slice(0,12);
-let html=await readFile('index.html','utf8');
-html=html.replace('./src/app.js',`./src/app.js?v=${await version('src/app.js')}`).replace('./src/style.css',`./src/style.css?v=${await version('src/style.css')}`);
-await writeFile('dist/index.html',html);await cp('src','dist/src',{recursive:true});await copyFile('.nojekyll','dist/.nojekyll');console.log('Static build ready with versioned assets. No private files copied.');
 
+const version = content => createHash('sha256').update(content).digest('hex').slice(0, 12);
+
+await mkdir('dist', {recursive:true});
+await cp('src', 'dist/src', {recursive:true});
+await copyFile('.nojekyll', 'dist/.nojekyll');
+
+let app = await readFile('src/app.js', 'utf8');
+const imports = [...app.matchAll(/from '(\.\/[^']+\.js)'/g)];
+for (const [statement, path] of imports) {
+ const hash = version(await readFile(new URL(path, new URL('../src/', import.meta.url))));
+ app = app.replace(statement, `from '${path}?v=${hash}'`);
+}
+await writeFile('dist/src/app.js', app);
+
+const styleHash = version(await readFile('src/style.css'));
+const html = (await readFile('index.html', 'utf8'))
+ .replace('./src/app.js', `./src/app.js?v=${version(app)}`)
+ .replace('./src/style.css', `./src/style.css?v=${styleHash}`);
+await writeFile('dist/index.html', html);
+
+console.log('Static build ready with versioned assets.');
