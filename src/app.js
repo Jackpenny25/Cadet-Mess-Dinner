@@ -182,7 +182,7 @@ function allergyReminder(people) {
   return `<li>${esc(position)} · ${guest ? esc(personLabel(guest)) : 'Unassigned'} (temporary)</li>`;
  }).join('');
  return `<aside class="allergy-reminder" aria-labelledby="allergy-reminder-title">
-  <div><h2 id="allergy-reminder-title">Confirm ${pending.length} allergy places</h2>
+  <div><h2 id="allergy-reminder-title">Confirm ${pending.length} allergy ${pending.length === 1 ? 'place' : 'places'}</h2>
    <p>Replace these placeholders with the confirmed guests once you know their names.</p><ul>${places}</ul></div>
   <button id="review-allergies">Review allergy places</button>
  </aside>`;
@@ -777,10 +777,13 @@ function autoPlace() {
 
 function chooseAllergyGuests(eligible, selectedGuests) {
  const required = demo ? Math.min(4, selectedGuests.size) : 4;
+ const pending = plan.provisionalAllergySeats?.length || 0;
+ const minimumConfirmed = pending ? required - pending : required;
  dialog('Auto place · Allergy seating', `
   <form id="allergy-form">
-   <p>${demo ? 'Preview the compact layout for your demo guests.' : 'Choose the four guests who need allergy seating. The preview puts one at each prong tip and one beside the far-left tip.'}</p>
-   ${plan.provisionalAllergySeats?.length ? '<p>The two temporary places stay flagged until you accept a preview with all four confirmed guests.</p>' : ''}
+   <p>${demo ? 'Preview the compact layout for your demo guests.' : pending
+    ? 'Preview with the guests you know about. Any remaining places will keep their temporary 4 Flight placeholders.'
+    : 'Choose the four guests who need allergy seating. The preview puts one at each prong tip and one beside the far-left tip.'}</p>
    ${!demo ? `<p id="allergy-count" role="status"></p>
     <div id="allergy-selected" class="guest-picker-selected"></div>
     <label>Find a guest<input id="allergy-search" type="search" autocomplete="off" placeholder="Type a name"></label>
@@ -791,13 +794,14 @@ function chooseAllergyGuests(eligible, selectedGuests) {
  if (!demo) bindGuestPicker('allergy', eligible, selectedGuests, {
   limit:required,
   updateCount(count) {
-   $('#allergy-count').textContent = `${count} of ${required} guests selected`;
-   $('#allergy-preview').disabled = count !== required;
+   const temporary = pending ? Math.min(pending, required - count) : 0;
+   $('#allergy-count').textContent = `${count} of ${required} guests confirmed${temporary ? ` · ${temporary} temporary` : ''}`;
+   $('#allergy-preview').disabled = count < minimumConfirmed || count > required;
   }
  });
  $('#allergy-form').onsubmit = event => {
   event.preventDefault();
-  if (selectedGuests.size !== required) return;
+  if (selectedGuests.size < minimumConfirmed || selectedGuests.size > required) return;
   try {
    const candidate = compactPlacement(plan, [...selectedGuests],
     layout => fitFurniture(layout, layout.doubleLimit, {alignTips:true}));
@@ -814,9 +818,10 @@ function proposal(title, candidate, goBack) {
  const changes = changed.map(seat => `<li>${esc(seat.table)} · ${esc(seat.id)} ${esc(people.get(plan.assignments[seat.id]) || 'Empty')}
   → ${esc(people.get(candidate.assignments[seat.id]) || 'Empty')}</li>`).join('');
  const allergyChairs = candidate.seats.filter(seat => seat.zone === 'service');
+ const pending = candidate.provisionalAllergySeats?.length || 0;
  dialog(title, `
-  ${goBack ? `<p>${Object.keys(candidate.assignments).length} seated · ${candidate.seats.length} chairs · ${allergyChairs.length} allergy places</p>
-   <div class="proposal-map">${layoutGraphic(candidate, true)}</div>` : ''}
+  ${goBack ? `<p>${Object.keys(candidate.assignments).length} seated · ${candidate.seats.length} chairs · ${allergyChairs.length} allergy places${pending ? ` · ${pending} temporary` : ''}</p>
+   <div class="proposal-map">${layoutGraphic(candidate, true, {showTemporary:true})}</div>` : ''}
   <p>${issues(plan).length} current issues → ${issues(candidate).length} proposed issues.</p>
   ${changes ? `<details><summary>Review ${changed.length} chair changes</summary><ul>${changes}</ul></details>` : ''}
   <p class="muted">Named separations come first. The planner also respects seating areas and tries to mix flights.</p>
@@ -842,7 +847,7 @@ function suggest() {
 
 async function share(){return accessMenu({rpc,dialog,toast,esc,demo,dirty});}
 function guide(){dialog('NCO quick guide','<ol><li>Enter your name and the code Jack gave you, or open the permanent review link and enter your name. Codes are single-use and timed; permanent links have no expiry.</li><li>Click a guest to see their area, dietary requirements and notes.</li><li>Add observations under that guest, or use General issues for wider questions. Your name and time appear on each note.</li><li>The organiser controls seating. Red cards indicate a seating rule to resolve.</li><li>A timed session closes when its duration ends. Ask Jack for a new code if needed. Permanent links continue to work unless Jack revokes them.</li></ol>');}
-function layoutGraphic(room, named = false) {
+function layoutGraphic(room, named = false, {showTemporary = false} = {}) {
  const people = named ? new Map(room.people.map(person => [person.id, person])) : null;
  const chairs = room.seats.map(seat => {
   const person = people?.get(room.assignments[seat.id]);
@@ -854,9 +859,11 @@ function layoutGraphic(room, named = false) {
    else lines.push(word);
    return lines;
   }, []);
-  const allergySeat = named && seat.zone === 'service' && !room.provisionalAllergySeats?.includes(seat.id);
+  const provisional = room.provisionalAllergySeats?.includes(seat.id);
+  const allergySeat = named && seat.zone === 'service' && !provisional;
+  const temporary = showTemporary && provisional;
   return `<g transform="translate(${Number(seat.x)},${Number(seat.y)})">
-   <rect width="${chairWidth}" height="${chairHeight}" rx="7" fill="${allergySeat ? '#fff0d4' : 'white'}" stroke="${allergySeat ? '#aa7929' : '#8299a6'}"/>
+   <rect width="${chairWidth}" height="${chairHeight}" rx="7" fill="${allergySeat || temporary ? '#fff0d4' : 'white'}" stroke="${allergySeat || temporary ? '#aa7929' : '#8299a6'}"${temporary ? ' stroke-dasharray="5 3"' : ''}/>
    ${named ? lines.slice(0, 3).map((line, index) => `<text x="${chairWidth / 2}" y="${18 + 12 * index}" text-anchor="middle" font-size="11">${esc(line)}</text>`).join('') : ''}
   </g>`;
  }).join('');

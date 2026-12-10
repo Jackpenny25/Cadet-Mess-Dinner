@@ -90,8 +90,11 @@ export function compactPlacement(plan, allergyIds, arrange, random = Math.random
      allergyIds.some(id => centre.has(id) || !plan.people.some(person => person.id === id))) {
   throw Error('Choose up to four different guests outside the fixed centre pair.');
  }
- if (plan.provisionalAllergySeats?.length && allergyGuests.size !== 4) {
-  throw Error('Choose all four confirmed guests to replace the allergy-seat placeholders.');
+ const existingTemporary = plan.provisionalAllergySeats?.length || 0;
+ const allergyPlaces = existingTemporary ? 4 : allergyGuests.size;
+ const remainingTemporary = allergyPlaces - allergyGuests.size;
+ if (remainingTemporary > existingTemporary) {
+  throw Error(`Select at least ${allergyPlaces - existingTemporary} confirmed guests to keep the temporary places.`);
  }
  const people = plan.people.map(person => {
   const area = allergyGuests.has(person.id) ? 'service' : person.area === 'service' ? 'main' : person.area;
@@ -102,7 +105,7 @@ export function compactPlacement(plan, allergyIds, arrange, random = Math.random
 
  const prongs = ['Prong 1', 'Prong 2', 'Prong 3'];
  const prongGuests = people.length - top;
- const ends = prongs.map((_, index) => index < allergyGuests.size ? 'service' : '');
+ const ends = prongs.map((_, index) => index < allergyPlaces ? 'service' : '');
  const requiredEndCount = ends.filter(Boolean).length;
  if ((prongGuests - requiredEndCount) % 2 && requiredEndCount < prongs.length) {
   ends[requiredEndCount] = 'main';
@@ -117,7 +120,7 @@ export function compactPlacement(plan, allergyIds, arrange, random = Math.random
  for (let left = minimum[0]; left <= 40; left++) {
   for (let middle = minimum[1]; middle <= 40; middle++) {
    const right = sideTotal - left - middle;
-   if (right < minimum[2] || right > 40 || (allergyGuests.size === 4 && !left)) continue;
+   if (right < minimum[2] || right > 40 || (allergyPlaces === 4 && !left)) continue;
    const sides = [left, middle, right];
    const totals = sides.map((count, index) => count + Number(Boolean(ends[index])));
    const gaps = sides.reduce((total, count) => total + count % 2, 0);
@@ -136,15 +139,45 @@ export function compactPlacement(plan, allergyIds, arrange, random = Math.random
  const confirmed = {...plan, people};
  delete confirmed.provisionalAllergySeats;
  const room = reconfigureSeats(confirmed, counts, top, ends, arrange);
- const extraSeat = allergyGuests.size === 4 ? room.seats.filter(seat => seat.table === prongs[0] && seat.chair === 'left').at(-1) : null;
+ const extraSeat = allergyPlaces === 4 ? room.seats.filter(seat => seat.table === prongs[0] && seat.chair === 'left').at(-1) : null;
  const seats = room.seats.map(seat => ({...seat,
   zone:seat.side === 'top' ? 'top' : seat === extraSeat || (seat.side === 'end' && seat.zone === 'service') ? 'service' : 'main'}));
+ const candidate = remainingTemporary ? carryTemporaryPlaces(plan, {...room, seats}, remainingTemporary, random) : {...room, seats};
+ const provisional = new Set(candidate.provisionalAllergySeats || []);
  const guestsById = new Map(people.map(person => [person.id, person]));
  for (const seat of seats) {
-  const guest = guestsById.get(room.assignments[seat.id]);
-  if (seat.locked && (!guest || guest.area !== seat.zone)) throw Error(`Unlock seat ${seat.id} before changing its seating area.`);
+  const guest = guestsById.get(candidate.assignments[seat.id]);
+  if (seat.locked && (!guest || guest.area !== placementZone(seat, provisional))) {
+   throw Error(`Unlock seat ${seat.id} before changing its seating area.`);
+  }
  }
- return optimise({...room, seats}, random);
+ return optimise(candidate, random);
+}
+
+function carryTemporaryPlaces(previous, room, count, random) {
+ const eligible = new Set(room.people.filter(person => person.rank === 'Cdt' && person.flight === '4' &&
+  person.area === 'main' && !person.allergy?.trim()).map(person => person.id));
+ const oldSeats = new Map(previous.seats.map(seat => [seat.id, seat]));
+ const locked = new Set(room.seats.filter(seat => seat.locked).map(seat => room.assignments[seat.id]));
+ const places = previous.provisionalAllergySeats.map(id => {
+  const old = oldSeats.get(id);
+  const seat = old && room.seats.find(seat => seat.zone === 'service' && seat.table === old.table && seat.side === old.side);
+  return {seat, occupant:previous.assignments[id]};
+ }).filter(place => place.seat).sort((a, b) => Number(eligible.has(b.occupant)) - Number(eligible.has(a.occupant))).slice(0, count);
+ if (places.length !== count) throw Error('The temporary allergy places do not fit the proposed layout.');
+
+ const preferred = new Set(places.map(place => place.occupant));
+ const used = new Set();
+ let assignments = room.assignments;
+ for (const {seat, occupant} of places) {
+  const allowed = id => eligible.has(id) && !used.has(id) && (!locked.has(id) || room.assignments[seat.id] === id);
+  const available = [...eligible].filter(id => allowed(id) && !preferred.has(id));
+  const guest = seat.locked ? room.assignments[seat.id] : allowed(occupant) ? occupant : available[Math.floor(random() * available.length)];
+  if (!allowed(guest)) throw Error('There are not enough available 4 Flight cadets for the temporary allergy places.');
+  used.add(guest);
+  assignments = moveAssignments(assignments, guest, seat.id);
+ }
+ return {...room, assignments, provisionalAllergySeats:places.map(place => place.seat.id)};
 }
 
 export function centreSeats(plan) {
