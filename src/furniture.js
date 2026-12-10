@@ -37,14 +37,15 @@ function tableOptions(places, doubleCapacity, singleCapacity) {
  return options;
 }
 
-export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null) {
+export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null, {alignTips = false} = {}) {
  if (doubleLimit !== null && (!Number.isInteger(doubleLimit) || doubleLimit < 0)) {
   throw Error('Enter a whole number of available double tables, or leave it blank.');
  }
  const top = plan.seats.filter(seat => seat.side === 'top').sort((a, b) => a.index - b.index);
  const groups = prongs.map(prong => plan.seats.filter(seat => seat.table === prong));
  const sideChairs = groups.map(seats => seats.filter(seat => seat.side !== 'end').length);
- const options = [tableOptions(top.length, 2, 1), ...sideChairs.map((count, index) =>
+ const tips = groups.map(seats => seats.some(seat => seat.side === 'end'));
+ const options = [tableOptions(Math.max(1, top.length), 2, 1), ...sideChairs.map((count, index) =>
   tableOptions(groups[index].length ? Math.max(1, count) : 0, 4, 2))];
  let best;
  let bestCost = Infinity;
@@ -57,7 +58,10 @@ export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null) {
      if (doubleLimit !== null && doubles > doubleLimit) continue;
      const singles = proposal.reduce((total, group) => total + group.singles, 0);
      const spare = proposal.reduce((total, group) => total + group.spare, 0);
-     const cost = singles * 1000 + spare * 10 + Math.max(...proposal.slice(1).map(group => group.doubles + group.singles));
+     const unusedTipRows = alignTips ? proposal.slice(1).reduce((total, group, index) =>
+      total + (tips[index] ? Math.floor(group.spare / 2) : 0), 0) : 0;
+     const cost = unusedTipRows * 10000 + singles * 1000 + spare * 10 +
+      Math.max(...proposal.slice(1).map(group => group.doubles + group.singles));
      if (cost >= bestCost) continue;
      best = proposal;
      bestCost = cost;
@@ -105,7 +109,7 @@ export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null) {
    }
    y += height;
   }
-  if (end) seats.push({...end, unit, chair:'south', prongRow:row - 1,
+  if (end) seats.push({...end, unit, chair:'south', prongRow:Math.max(0, Math.ceil(sides.length / 2) - 1),
    x:centre - chairWidth / 2, y:y + 37 - chairHeight / 2});
  });
  return {...plan, seats, tables, doubleLimit, joinedTables:true};

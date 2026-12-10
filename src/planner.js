@@ -76,6 +76,65 @@ export function arrangeWithLocks(original, candidate) {
  return setCentreGuests(candidate, candidate.centreGuests || []);
 }
 
+export function compactPlacement(plan, allergyIds, arrange, random = Math.random) {
+ const allergyGuests = new Set(allergyIds);
+ const centre = new Set(plan.centreGuests || []);
+ if (allergyGuests.size > 4 || allergyGuests.size !== allergyIds.length ||
+     allergyIds.some(id => centre.has(id) || !plan.people.some(person => person.id === id))) {
+  throw Error('Choose up to four different guests outside the fixed centre pair.');
+ }
+ const people = plan.people.map(person => {
+  const area = allergyGuests.has(person.id) ? 'service' : person.area === 'service' ? 'main' : person.area;
+  return area === person.area ? person : {...person, area};
+ });
+ const top = people.filter(person => person.area === 'top').length;
+ if (top > 10) throw Error('The top table can fit up to ten chairs.');
+
+ const prongs = ['Prong 1', 'Prong 2', 'Prong 3'];
+ const prongGuests = people.length - top;
+ const ends = prongs.map((_, index) => index < allergyGuests.size ? 'service' : '');
+ const requiredEndCount = ends.filter(Boolean).length;
+ if ((prongGuests - requiredEndCount) % 2 && requiredEndCount < prongs.length) {
+  ends[requiredEndCount] = 'main';
+ }
+ const sideTotal = prongGuests - ends.filter(Boolean).length;
+ const targets = prongs.map(table => plan.seats.filter(seat => seat.table === table && plan.assignments[seat.id]).length);
+ const minimum = prongs.map(table => Math.max(0, ...plan.seats.filter(seat =>
+  seat.table === table && seat.locked && seat.side !== 'end').map(seat =>
+  (seat.prongRow ?? seat.index) * 2 + (seat.side === 'right' ? 2 : 1))));
+ let counts;
+ let bestCost = Infinity;
+ for (let left = minimum[0]; left <= 40; left++) {
+  for (let middle = minimum[1]; middle <= 40; middle++) {
+   const right = sideTotal - left - middle;
+   if (right < minimum[2] || right > 40 || (allergyGuests.size === 4 && !left)) continue;
+   const sides = [left, middle, right];
+   const totals = sides.map((count, index) => count + Number(Boolean(ends[index])));
+   const gaps = sides.reduce((total, count) => total + count % 2, 0);
+   const isolated = totals.filter(count => count === 1).length;
+   const moved = totals.reduce((total, count, index) => total + Math.abs(count - targets[index]), 0);
+   const balance = Math.max(...totals) - Math.min(...totals);
+   const cost = isolated * 10000 + gaps * 1000 + moved * 50 + balance;
+   if (cost < bestCost) {
+    counts = totals;
+    bestCost = cost;
+   }
+  }
+ }
+ if (!counts) throw Error('The roster cannot fit this layout with the current chair locks.');
+
+ const room = reconfigureSeats({...plan, people}, counts, top, ends, arrange);
+ const extraSeat = allergyGuests.size === 4 ? room.seats.filter(seat => seat.table === prongs[0] && seat.chair === 'left').at(-1) : null;
+ const seats = room.seats.map(seat => ({...seat,
+  zone:seat.side === 'top' ? 'top' : seat === extraSeat || (seat.side === 'end' && seat.zone === 'service') ? 'service' : 'main'}));
+ const guestsById = new Map(people.map(person => [person.id, person]));
+ for (const seat of seats) {
+  const guest = guestsById.get(room.assignments[seat.id]);
+  if (seat.locked && (!guest || guest.area !== seat.zone)) throw Error(`Unlock seat ${seat.id} before changing its seating area.`);
+ }
+ return optimise({...room, seats}, random);
+}
+
 export function centreSeats(plan) {
  const seats = plan.seats.filter(seat => seat.side === 'top').sort((a, b) => a.index - b.index);
  const middle = Math.max(0, Math.floor((seats.length - 2) / 2));

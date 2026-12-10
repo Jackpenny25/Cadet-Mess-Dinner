@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeWithLocks, blank, centreSeats, issues, layout, move, neighbours, optimise, reconfigureSeats,
+import {arrangeWithLocks, blank, centreSeats, compactPlacement, issues, layout, move, neighbours, optimise, reconfigureSeats,
  score, setCentreGuests, swapTopSeats} from '../src/planner.js';
 import {chairWidth, fitFurniture, joinedRoom, roomWidth, tridentDrawing} from '../src/furniture.js';
 
@@ -111,4 +111,36 @@ test('a stale version cannot make a split layout appear joined by keeping the sa
  const repaired = joinedRoom(stale);
  assert.deepEqual(repaired.tables, room.tables);
  assert.deepEqual(repaired.assignments, room.assignments);
+});
+
+test('the compact preview seats 61 people in 61 chairs with four allergy places and complete rows', () => {
+ const original = fitFurniture({...blank(), seats:layout([20, 19, 19], 6, ['service', 'service', 'service'])});
+ const empty = new Set(['1-2', '3-16', '3-19']);
+ original.people = original.seats.filter(seat => !empty.has(seat.id)).map((seat, index) => ({
+  ...guest(`guest-${index}`, seat.zone, String(index % 4 + 1)), chair:seat.id
+ }));
+ original.assignments = Object.fromEntries(original.people.map(person => [person.chair, person.id]));
+ original.centreGuests = [original.assignments.T3, original.assignments.T4];
+ const allergyIds = [original.assignments['1-20'], original.assignments['2-19'], original.assignments['3-1'], original.assignments['3-2']];
+ const snapshot = structuredClone(original);
+
+ const preview = compactPlacement(original, allergyIds,
+  room => fitFurniture(room, room.doubleLimit, {alignTips:true}), random());
+
+ assert.deepEqual(original, snapshot);
+ assert.equal(preview.seats.length, 61);
+ assert.equal(Object.keys(preview.assignments).length, 61);
+ assert.deepEqual(issues(preview), []);
+ assert.deepEqual(centreSeats(preview).map(seat => preview.assignments[seat.id]), original.centreGuests);
+ assert.deepEqual(preview.seats.filter(seat => seat.side === 'end').map(seat => [seat.table, seat.zone]),
+  [['Prong 1', 'service'], ['Prong 2', 'service'], ['Prong 3', 'service']]);
+ const chairs = preview.seats.filter(seat => ['left', 'right'].includes(seat.chair));
+ const lastLeft = chairs.filter(seat => seat.table === 'Prong 1' && seat.chair === 'left').at(-1);
+ const leftTip = preview.seats.find(seat => seat.table === 'Prong 1' && seat.chair === 'south');
+ assert.equal(lastLeft.zone, 'service');
+ assert.ok(leftTip.y - lastLeft.y <= 86);
+ assert.deepEqual(new Set(preview.seats.filter(seat => seat.zone === 'service').map(seat => preview.assignments[seat.id])), new Set(allergyIds));
+ for (const seat of chairs) assert.ok(chairs.some(other => other.table === seat.table &&
+  other.prongRow === seat.prongRow && other.chair !== seat.chair));
+ assert.match(tridentDrawing(preview.tables).outline, /^M100 106 H900 V168 .* H100 Z$/);
 });

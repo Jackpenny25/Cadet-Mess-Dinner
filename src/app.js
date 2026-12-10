@@ -1,5 +1,5 @@
 import {accessMenu} from './access-menu.js';
-import {blank, guestSeat, issues, move, optimise, parseRoster, rankCorrections,
+import {blank, compactPlacement, guestSeat, issues, move, parseRoster, rankCorrections,
  ranks, recommendation, reconfigureSeats, reservedCentreSeat, rosterNameKey, setCentreGuests, swapTopSeats, zoneLabels} from './planner.js';
 import {chairHeight, chairWidth, fitFurniture, furnitureCounts, joinedRoom, prongs, roomWidth, tridentDrawing} from './furniture.js';
 import {config} from './config.js';
@@ -7,32 +7,87 @@ const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"']/g,c=
 let plan=blank(),version=0,role='',comments=[],invites=[],selected='',paint='',demo=false,dirty=false,busy=false,expiry=null,suggestion=null,rejected='',reviewLink=sessionStorage.getItem('dinner:reviewLink')||'',reviewName=sessionStorage.getItem('dinner:reviewName')||'';
 let reviewSession=sessionStorage.getItem('dinner:reviewSession')||'',suggestTimer;
 let movingTopSeats = false, firstTopSeat = '';
+let savedPlan = plan, saveTimer, savePromise, unconfirmedSave, saveError = '', sessionEpoch = 0;
+const undoHistory = [];
 const smallScreen = matchMedia('(max-width: 700px)');
+const roomResize = new ResizeObserver(([entry]) => positionRoom(entry.target));
 let mapView, focusTable = 'Top table', guestsExpanded, issuesExpanded = false;
 smallScreen.addEventListener('change', () => { if (role && !$('#dialog')?.open && !$('#room-preview')?.open) render(); });
 const hash=new URLSearchParams(location.hash.slice(1));if(hash.has('link')){reviewLink=hash.get('link');reviewSession='';sessionStorage.setItem('dinner:reviewLink',reviewLink);sessionStorage.removeItem('dinner:reviewSession');history.replaceState(null,'',location.pathname+location.search);}
 function toast(message){$('#toast').textContent=message;setTimeout(()=>$('#toast').textContent='',6000);}
 async function api(path,body){const r=await fetch(config.url+path,{method:'POST',headers:{apikey:config.key,'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});const data=await r.json();if(!r.ok||data.error)throw Error(data.error||data.message||'Request failed');return data;}
 async function rpc(action,payload={}){return api('/rest/v1/rpc/dinner_api',{action,payload:{...payload,session:reviewSession,name:payload.name??reviewName}});}
-function clear(){reviewSession='';sessionStorage.removeItem('dinner:reviewSession');plan=blank();comments=[];role='';expiry=null;selected='';suggestion=null;movingTopSeats=false;firstTopSeat='';$('#printout')?.remove();$('#room-preview')?.close();render();}
+function clear(){reviewSession='';sessionStorage.removeItem('dinner:reviewSession');plan=blank();resetPersistence();comments=[];role='';expiry=null;selected='';suggestion=null;movingTopSeats=false;firstTopSeat='';$('#printout')?.remove();$('#room-preview')?.close();render();}
 function login(){
  $('#app').innerHTML=`<main class="welcome"><div class="crest">2427 <span>SEATING STUDIO</span></div><h1>A place for everyone.</h1><p>Plan the mess dinner, resolve seating issues and bring the flights together.</p><h2>${reviewLink?'Permanent review link':'Reviewer access'}</h2><form id="reviewLogin"><label>Your name<input name="name" required minlength="2" maxlength="100" autocomplete="name"></label>${reviewLink?'':'<label>Your access code<input name="code" required minlength="4" maxlength="64" autocomplete="off"></label>'}<p class="muted">${reviewLink?'This link does not expire. Enter your name so comments show who wrote them.':'Your code is single-use. The timer starts when you enter the plan.'}</p><button class="primary">Open seating plan</button></form><details><summary>Organiser sign-in</summary><form id="ownerLogin"><label>Username<input name="username" required autocomplete="username" value="Jack"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><button class="primary">Sign in as organiser</button></form></details><p class="muted">Only the organiser can move guests. Reviewers can view and comment.</p><button id="demo">Explore demonstration</button></main>`;
- $('#demo').onclick=()=>{demo=true;role='owner';plan=fitFurniture(blank());render();};
+ $('#demo').onclick=()=>{demo=true;role='owner';plan=fitFurniture(blank());resetPersistence();render();};
  async function enter(e,owner){e.preventDefault();const f=new FormData(e.target),b=e.target.querySelector('button');b.disabled=true;try{const data=await rpc(owner?'owner_login':reviewLink?'link_login':'code_login',owner?{username:f.get('username'),password:f.get('password')}:{name:f.get('name'),code:f.get('code'),link:reviewLink});reviewSession=data.session;reviewName=data.name;sessionStorage.setItem('dinner:reviewSession',reviewSession);sessionStorage.setItem('dinner:reviewName',reviewName);await load();if(role==='reviewer')guide();}catch(err){toast(err.message);b.disabled=false;}}
  $('#reviewLogin').onsubmit=e=>enter(e,false);$('#ownerLogin').onsubmit=e=>enter(e,true);
 }
-async function load(){try{if(!reviewSession)return login();const data=await rpc('read');plan=joinedRoom(data.plan);version=data.version;role=data.role;comments=data.comments||[];expiry=data.expires;dirty=false;render();}catch(e){clear();login();toast(e.message);}}
-function update(next){plan=next;dirty=true;rejected='';suggestion=null;render();clearTimeout(suggestTimer);suggestTimer=setTimeout(()=>{if(role==='owner'&&issues(plan).length){suggestion=recommendation(plan);if(suggestion)toast('A seating improvement is available. Select Suggest a move to review it.');}},500);}
+async function load(){try{if(!reviewSession)return login();const data=await rpc('read');plan=joinedRoom(data.plan);version=data.version;role=data.role;comments=data.comments||[];expiry=data.expires;resetPersistence();render();}catch(e){clear();login();toast(e.message);}}
+function resetPersistence() {
+ clearTimeout(saveTimer);
+ sessionEpoch++;
+ savedPlan = plan;
+ savePromise = undefined;
+ unconfirmedSave = undefined;
+ undoHistory.length = 0;
+ busy = false;
+ dirty = false;
+ saveError = '';
+}
+
+function update(next, {remember = true} = {}) {
+ if (next === plan) return;
+ if (remember) {
+  undoHistory.push(plan);
+  if (undoHistory.length > 20) undoHistory.shift();
+ }
+ plan = next;
+ dirty = plan !== savedPlan || Boolean(unconfirmedSave);
+ rejected = '';
+ suggestion = null;
+ render();
+ scheduleSave();
+ clearTimeout(suggestTimer);
+ suggestTimer = setTimeout(() => {
+  if (role === 'owner' && issues(plan).length) {
+   suggestion = recommendation(plan);
+   if (suggestion) toast('A seating improvement is available. Select Suggest a move to review it.');
+  }
+ }, 500);
+}
+
+function undo() {
+ const previous = undoHistory.pop();
+ if (previous) update(previous, {remember:false});
+}
+
+function scheduleSave() {
+ clearTimeout(saveTimer);
+ if (role === 'owner' && !demo && dirty && !busy && !saveError) {
+  saveTimer = setTimeout(save, 650);
+ }
+}
+
+function updateSaveStatus() {
+ const status = $('#save-status');
+ if (!status) return;
+ status.textContent = demo ? 'Changes stay in this demo' : busy ? 'Saving…' :
+  saveError ? saveError : dirty ? 'Waiting to save…' : 'Saved';
+ $('#retry-save').hidden = !saveError || busy;
+}
+
 function personLabel(p){return `${p.rank==='Cdt'?'':p.rank+' '}${p.name}`;}
-function seatMarkup(seat, person, flagged, owner, position) {
+function seatMarkup(seat, person, flagged, owner) {
  const fixedCentre = reservedCentreSeat(plan, seat.id);
  const locked = seat.locked || fixedCentre;
  const active = movingTopSeats ? firstTopSeat === seat.id : Boolean(person && person.id === selected);
  const label = person ? personLabel(person) : `Empty chair ${seat.id}`;
  const flight = person?.flight && person.flight !== 'HQ'
   ? `<span class="flight f${esc(person.flight)}" aria-hidden="true"></span>` : '';
- return `<button class="seat ${seat.zone === 'service' ? 'allergy-seat' : ''} ${person ? 'occupied' : 'empty-seat'} ${flagged ? 'invalid' : ''} ${active ? 'selected' : ''} ${position?.alignment || ''}${owner && locked ? ' fixed-chair' : ''}"
-  ${position ? `style="left:${position.x / 10}%;top:${position.y}px;--chair-limit:${position.limit / 10}%"` : ''} id="seat-${esc(seat.id)}" data-seat="${esc(seat.id)}" aria-label="${esc(label)}" title="${esc(label)}"
+ return `<button class="seat ${seat.zone === 'service' ? 'allergy-seat' : ''} ${person ? 'occupied' : 'empty-seat'} ${flagged ? 'invalid' : ''} ${active ? 'selected' : ''}${owner && locked ? ' fixed-chair' : ''}"
+  id="seat-${esc(seat.id)}" data-seat="${esc(seat.id)}" aria-label="${esc(label)}" title="${esc(label)}"
   ${person && owner && !locked && !movingTopSeats ? 'draggable="true"' : ''}>
   ${person ? `${flight}<strong class="rank-${esc(person.rank)}">${esc(label)}</strong>` : '<span>Empty</span>'}
   ${owner && locked ? '<span class="seat-lock" title="Fixed chair" aria-label="Fixed chair">🔒</span>' : ''}
@@ -43,13 +98,13 @@ function roomHeight(room) {
  return Math.max(260, ...room.seats.map(seat => seat.y + 110), ...room.tables.map(table => table.y + table.height + 45));
 }
 
-function drawTables(room, showTypes = false) {
+function drawTables(room, {showTypes = false, showLabels = true} = {}) {
  const {outline, seams, labels} = tridentDrawing(room.tables);
  return `<g class="table-drawing">
   <path d="${outline}" fill="#d8e3e9" stroke="#7c95a4"/>
   ${seams.map(([x1, y1, x2, y2]) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#a8bfcd"/>`).join('')}
-  ${labels.map(label => `<text x="${label.x}" y="${label.y}" text-anchor="middle" dominant-baseline="central"
-   font-weight="600" font-size="${label.text === 'Top table' ? 17 : 13}">${esc(label.text)}</text>`).join('')}
+  ${showLabels ? labels.map(label => `<text x="${label.x}" y="${label.y}" text-anchor="middle" dominant-baseline="central"
+   font-weight="600" font-size="${label.text === 'Top table' ? 17 : 13}">${esc(label.text)}</text>`).join('') : ''}
   ${showTypes ? room.tables.map(table => {
    const x = Number(table.x) + Number(table.width) / 2;
    const y = Number(table.y) + Number(table.height) * (table.id === 'head' ? .78 : .66);
@@ -65,20 +120,34 @@ function roomMarkup(room, chairMarkup) {
  const tables = new Map(room.tables.map(table => [table.id, table]));
  const topXs = room.seats.filter(seat => seat.side === 'top').map(seat => seat.x).sort((a, b) => a - b);
  const topWidth = Math.min(128, ...topXs.slice(1).map((x, index) => x - topXs[index] - 5));
+ const {labels} = tridentDrawing(room.tables);
  return `<div class="map-scroll" tabindex="0" aria-label="Room map, scroll to see all tables">
   <div class="map room-map" style="height:${Math.ceil(height * verticalScale)}px">
-   <svg class="room-tables" viewBox="0 0 ${roomWidth} ${height}" preserveAspectRatio="none" aria-hidden="true">${drawTables(room)}</svg>
+   <svg class="room-tables" viewBox="0 0 ${roomWidth} ${height}" preserveAspectRatio="none" aria-hidden="true">${drawTables(room, {showLabels:false})}</svg>
+   ${labels.map(label => `<span class="room-label" data-room-x="${label.x}" data-room-width="${label.text === 'Top table' ? 132 : 86}"
+    style="top:${Math.round(label.y * verticalScale) - 11}px">${esc(label.text)}</span>`).join('')}
    ${room.seats.map(seat => {
     const table = tables.get(seat.unit);
     const left = seat.chair === 'left';
     const right = seat.chair === 'right';
     const x = left ? table.x - 4 : right ? table.x + table.width + 4 : seat.x + chairWidth / 2;
-    return chairMarkup(seat, {x, y:(seat.y + chairHeight / 2) * verticalScale,
-     alignment:left ? 'left-chair' : right ? 'right-chair' : '',
-     limit:seat.side === 'top' ? topWidth : 100});
+    const y = Math.round((seat.y + chairHeight / 2) * verticalScale);
+    return `<div class="room-place" data-room-x="${x}" data-room-width="${seat.side === 'top' ? topWidth : 100}"
+     data-anchor="${left ? 'left' : right ? 'right' : 'centre'}" style="top:${y - 30}px">${chairMarkup(seat)}</div>`;
    }).join('')}
   </div>
  </div>`;
+}
+
+function positionRoom(room) {
+ const scale = room.clientWidth / roomWidth;
+ for (const element of room.querySelectorAll('[data-room-x]')) {
+  const x = Number(element.dataset.roomX) * scale;
+  const width = Number(element.dataset.roomWidth) * scale;
+  const offset = element.dataset.anchor === 'left' ? width : element.dataset.anchor === 'right' ? 0 : width / 2;
+  element.style.left = `${Math.round(x - offset)}px`;
+  element.style.width = `${Math.floor(width)}px`;
+ }
 }
 
 function tableMarkup(room, chairMarkup) {
@@ -101,6 +170,7 @@ function tableMarkup(room, chairMarkup) {
 }
 
 function render() {
+ roomResize.disconnect();
  if (!role) return login();
  const owner = role === 'owner';
  const warnings = issues(plan);
@@ -112,9 +182,9 @@ function render() {
  const mapScroll = $('.map-scroll');
  const mapOffset = [mapScroll?.scrollLeft || 0, mapScroll?.scrollTop || 0];
  const guestFilter = $('#search')?.value || '';
- const chairMarkup = (seat, position) => {
+ const chairMarkup = seat => {
   const person = people.get(plan.assignments[seat.id]);
-  return seatMarkup(seat, person, flagged.has(person?.id), owner, position);
+  return seatMarkup(seat, person, flagged.has(person?.id), owner);
  };
  $('#app').innerHTML = `<header>
   <a class="brand" href="./">Mess dinner</a>
@@ -125,8 +195,8 @@ function render() {
   <div class="title-row">
    <div><h1>${esc(plan.title)}</h1><p class="muted">${Object.keys(plan.assignments).length} of ${plan.people.length} seated · ${plan.seats.length} chairs</p></div>
    <div class="actions">
-    ${owner ? `<button id="save" class="primary" ${busy ? 'disabled' : ''}>${demo ? 'Demo changes only' : dirty ? 'Save changes' : 'Saved'}</button>
-     <button id="auto">Auto place</button>` : ''}
+    ${owner ? `<button id="undo" ${undoHistory.length ? '' : 'disabled'}>Undo</button>
+     <button id="auto" class="primary">Auto place</button>` : ''}
     <button id="private-layout">Layout only</button>
     <details class="more-actions"><summary>More</summary><div class="more-menu">
      <button id="print">Print seating plan</button>
@@ -136,7 +206,7 @@ function render() {
   </div>
   <div class="status ${warnings.length ? 'attention' : 'good'}">
    <strong>${warnings.length ? `${warnings.length} seating issue${warnings.length === 1 ? '' : 's'}` : 'Seating checks clear'}</strong>
-   <span>${dirty ? 'Unsaved changes' : ''}</span>
+   ${owner ? '<span id="save-status" role="status"></span><button id="retry-save" hidden>Retry save</button>' : '<span></span>'}
    <button id="warnings" ${warnings.length ? '' : 'hidden'}>View issues</button>${owner ? '<button id="recommend">Suggest a move</button>' : ''}
   </div>
   <div class="workspace">
@@ -174,6 +244,11 @@ function render() {
   </div>
  </main><dialog id="dialog"></dialog>`;
 
+ const interactiveRoom = $('.room-map');
+ if (interactiveRoom) {
+  positionRoom(interactiveRoom);
+  roomResize.observe(interactiveRoom);
+ }
  const scroll = $('.map-scroll');
  if (scroll) [scroll.scrollLeft, scroll.scrollTop] = mapOffset;
  $('#view-mode').onclick = () => {
@@ -197,7 +272,9 @@ function render() {
  $('#search').oninput = filterGuests;
  if (guestFilter) filterGuests();
  if (owner) {
-  $('#save').onclick = save;
+  $('#undo').onclick = undo;
+  $('#retry-save').onclick = save;
+  updateSaveStatus();
   $('#auto').onclick = autoPlace;
   $('#share').onclick = share;
   $('#placards').onclick = () => printView(true);
@@ -264,14 +341,26 @@ function render() {
 }
 
 async function signOut() {
- if (dirty && !confirm('Discard unsaved changes?')) return;
- if (!demo) {
-  try { await rpc('logout'); } catch { }
+ const button = $('#logout');
+ button.disabled = true;
+ try {
+  if (!demo && role === 'owner') {
+   while (dirty || busy) {
+    if (await save()) continue;
+    if (!confirm('Changes could not be saved. Sign out and discard them?')) return;
+    break;
+   }
+  }
+  if (!demo) {
+   try { await rpc('logout'); } catch { }
+  }
+  ['dinner:reviewSession', 'dinner:reviewName', 'dinner:reviewLink'].forEach(key => sessionStorage.removeItem(key));
+  reviewLink = '';
+  demo = false;
+  clear();
+ } finally {
+  button.disabled = false;
  }
- ['dinner:reviewSession', 'dinner:reviewName', 'dinner:reviewLink'].forEach(key => sessionStorage.removeItem(key));
- reviewLink = '';
- demo = false;
- clear();
 }
 
 function filterGuests() {
@@ -330,7 +419,7 @@ function areaOptions(selectedArea) {
 }
 
 function commentMarkup(c){return `<article class="comment"><strong>${esc(c.author)}</strong><small>${esc(new Date(c.created).toLocaleString('en-GB'))}</small><p>${esc(c.body)}</p></article>`;}
-function dialog(title,body){$('#dialog').innerHTML=`<div class="dialog-head"><h2>${esc(title)}</h2><button id="close" aria-label="Close">×</button></div>${body}`;$('#close').onclick=()=>$('#dialog').close();$('#dialog').showModal();}
+function dialog(title,body){const modal=$('#dialog');modal.innerHTML=`<div class="dialog-head"><h2>${esc(title)}</h2><button id="close" aria-label="Close">×</button></div>${body}`;$('#close').onclick=()=>modal.close();if(!modal.open)modal.showModal();else modal.scrollTop=0;}
 function details(id) {
  const owner = role === 'owner';
  const person = plan.people.find(guest => guest.id === id)
@@ -367,7 +456,7 @@ function details(id) {
  ${id ? '<form id="personNote"><textarea name="body" required maxlength="2000" placeholder="Add your observation…" aria-label="Guest note"></textarea><button>Add note</button></form>' : ''}`);
 
  if (owner) {
-  bindSeparationPicker(person.id, separation);
+  bindGuestPicker('separation', plan.people.filter(guest => guest.id !== person.id), separation);
   $('#personForm').onsubmit = event => {
    event.preventDefault();
    const data = new FormData(event.target);
@@ -409,36 +498,38 @@ function details(id) {
   addNote(id, new FormData(event.target).get('body'));
  };
 }
-function bindSeparationPicker(personId, selectedGuests) {
- const search = $('#separation-search');
- const selected = $('#separation-selected');
- const results = $('#separation-results');
- const guests = plan.people.filter(person => person.id !== personId)
-  .sort((first, second) => first.name.localeCompare(second.name, 'en-GB'));
+function bindGuestPicker(prefix, eligible, selectedGuests, {limit = Infinity, updateCount = () => {}} = {}) {
+ const search = $(`#${prefix}-search`);
+ const selected = $(`#${prefix}-selected`);
+ const results = $(`#${prefix}-results`);
+ const guests = [...eligible].sort((first, second) => first.name.localeCompare(second.name, 'en-GB'));
  function addGuest(id) {
+  if (selectedGuests.size >= limit) return;
   selectedGuests.add(id);
   search.value = '';
   refresh();
   search.focus();
  }
  function refresh() {
+  updateCount(selectedGuests.size);
+  const full = selectedGuests.size >= limit;
   selected.innerHTML = guests.filter(person => selectedGuests.has(person.id)).map(person =>
-   `<button type="button" data-separation-remove="${esc(person.id)}" aria-label="Remove ${esc(personLabel(person))}">${esc(personLabel(person))} ×</button>`).join('');
+   `<button type="button" data-guest-remove="${esc(person.id)}" aria-label="Remove ${esc(personLabel(person))}">${esc(personLabel(person))} ×</button>`).join('');
   const query = rosterNameKey(search.value);
-  const matches = query ? guests.filter(person => !selectedGuests.has(person.id) &&
+  const matches = query && !full ? guests.filter(person => !selectedGuests.has(person.id) &&
    query.split(' ').every(term => rosterNameKey(personLabel(person)).includes(term))).slice(0, 8) : [];
   results.innerHTML = matches.map(person =>
-   `<button type="button" data-separation-add="${esc(person.id)}">Add ${esc(personLabel(person))}</button>`).join('')
-   || (query ? '<p class="muted">No matching guests.</p>' : '');
+   `<button type="button" data-guest-add="${esc(person.id)}">Add ${esc(personLabel(person))}</button>`).join('')
+   || (query && !full ? '<p class="muted">No matching guests.</p>' : '');
   selected.querySelectorAll('button').forEach(button => {
    button.onclick = () => {
-    selectedGuests.delete(button.dataset.separationRemove);
+    selectedGuests.delete(button.dataset.guestRemove);
     refresh();
     search.focus();
    };
   });
   results.querySelectorAll('button').forEach(button => {
-   button.onclick = () => addGuest(button.dataset.separationAdd);
+   button.onclick = () => addGuest(button.dataset.guestAdd);
   });
  }
  search.oninput = refresh;
@@ -446,35 +537,82 @@ function bindSeparationPicker(personId, selectedGuests) {
   if (event.key !== 'Enter') return;
   event.preventDefault();
   const matches = results.querySelectorAll('button');
-  if (matches.length === 1) addGuest(matches[0].dataset.separationAdd);
+  if (matches.length === 1) addGuest(matches[0].dataset.guestAdd);
   else matches[0]?.focus();
  };
  refresh();
 }
 
-async function addNote(person,body){if(!body.trim())return;if(demo){comments.push({person,body,author:'Demo organiser',created:new Date().toISOString()});render();return;}try{await rpc('note',{person,body});if(dirty){const data=await rpc('read');comments=data.comments;render();}else await load();toast('Note added.');}catch(e){toast(e.message);}}
-async function save() {
- if (demo) return toast('Demonstration changes are temporary.');
- if (busy) return;
- const savedPlan = plan;
- const session = reviewSession;
- busy = true;
- $('#save').disabled = true;
- try {
-  const data = await rpc('save', {plan:savedPlan, version});
-  if (session !== reviewSession) return;
-  version = data.version;
-  dirty = plan !== savedPlan;
-  toast(dirty ? 'Saved. There are newer unsaved changes.' : 'Saved securely.');
- } catch (error) {
-  toast(error.message);
- } finally {
-  busy = false;
-  if ($('#dialog')?.open) {
-   $('#save').disabled = false;
-   $('#save').textContent = dirty ? 'Save changes' : 'Saved';
-  } else if (role) render();
+async function addNote(person, body) {
+ if (!body.trim()) return;
+ if (demo) {
+  comments.push({person, body, author:'Demo organiser', created:new Date().toISOString()});
+  render();
+  return;
  }
+ const epoch = sessionEpoch;
+ try {
+  await rpc('note', {person, body});
+  const data = await rpc('read');
+  if (epoch !== sessionEpoch) return;
+  comments = data.comments || [];
+  render();
+  toast('Note added.');
+ } catch (error) {
+  if (epoch === sessionEpoch) toast(error.message);
+ }
+}
+
+function canonicalPlan(document) {
+ return JSON.stringify(document, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+  ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
+
+function save() {
+ if (savePromise) return savePromise;
+ if (demo || role !== 'owner' || !dirty) return Promise.resolve(true);
+ clearTimeout(saveTimer);
+ const epoch = sessionEpoch;
+ busy = true;
+ saveError = '';
+ updateSaveStatus();
+ savePromise = (async () => {
+  try {
+   if (unconfirmedSave) {
+    const latest = await rpc('read');
+    if (epoch !== sessionEpoch) return false;
+    if (latest.version !== version) {
+     if (latest.version !== version + 1 || canonicalPlan(latest.plan) !== canonicalPlan(unconfirmedSave)) {
+      throw Error('The plan changed elsewhere. Reload before saving.');
+     }
+     version = latest.version;
+     savedPlan = unconfirmedSave;
+    }
+    unconfirmedSave = undefined;
+   }
+   if (plan === savedPlan) return true;
+   const snapshot = plan;
+   unconfirmedSave = snapshot;
+   const result = await rpc('save', {plan:snapshot, version});
+   if (epoch !== sessionEpoch) return false;
+   savedPlan = snapshot;
+   version = result.version;
+   unconfirmedSave = undefined;
+   return true;
+  } catch (error) {
+   if (epoch === sessionEpoch) saveError = `Unsaved changes. ${error.message}`;
+   return false;
+  } finally {
+   if (epoch === sessionEpoch) {
+    busy = false;
+    savePromise = undefined;
+    dirty = plan !== savedPlan || Boolean(unconfirmedSave);
+    updateSaveStatus();
+    scheduleSave();
+   }
+  }
+ })();
+ return savePromise;
 }
 
 function editLayout() {
@@ -484,7 +622,7 @@ function editLayout() {
  dialog('Table layout', `<form id="layoutForm">
   <label>Dinner title<input name="title" required maxlength="120" value="${esc(plan.title)}"></label>
   <div class="form-row">
-   <label>Top-table chairs<input name="top" type="number" min="1" max="10" value="${plan.seats.filter(seat => seat.side === 'top').length}"></label>
+   <label>Top-table chairs<input name="top" type="number" min="0" max="10" value="${plan.seats.filter(seat => seat.side === 'top').length}"></label>
    <label>Available double tables<input name="doubles" type="number" min="0" max="40" placeholder="No limit" value="${esc(plan.doubleLimit ?? '')}"></label>
   </div>
   <p class="muted">The tables join in a trident. Each double has room for two chairs per side and each square has room for one per side. Chairs at the tips are optional.</p>
@@ -516,7 +654,9 @@ function editLayout() {
   const centreGuests = [data.get('centreLeft'), data.get('centreRight')].filter(Boolean);
   const doubleLimit = data.get('doubles') === '' ? null : Number(data.get('doubles'));
   try {
-   const next = reconfigureSeats({...plan, centreGuests}, counts, Number(data.get('top')), endSeats,
+   const top = Number(data.get('top'));
+   if (!top && counts.every(count => !count)) throw Error('Keep at least one chair in the layout.');
+   const next = reconfigureSeats({...plan, centreGuests}, counts, top, endSeats,
     candidate => fitFurniture(candidate, doubleLimit));
    const unseated = Object.keys(plan.assignments).length - Object.keys(next.assignments).length;
    if (unseated && !confirm(`This change removes chairs for ${unseated} guests. Apply anyway?`)) return;
@@ -601,20 +741,62 @@ function previewNewGuests(preview, text) {
 }
 function autoPlace() {
  if (!plan.people.length) return toast('Add guests first.');
- proposal('Automatic placement', optimise(plan));
+ const eligible = plan.people.filter(person => !plan.centreGuests?.includes(person.id));
+ const selectedGuests = new Set(eligible.filter(person => person.area === 'service').map(person => person.id));
+ chooseAllergyGuests(eligible, selectedGuests);
 }
 
-function proposal(title, candidate) {
+function chooseAllergyGuests(eligible, selectedGuests) {
+ const required = demo ? Math.min(4, selectedGuests.size) : 4;
+ dialog('Auto place · Allergy seating', `
+  <form id="allergy-form">
+   <p>${demo ? 'Preview the compact layout for your demo guests.' : 'Choose the four guests who need allergy seating. The preview puts one at each prong tip and one beside the far-left tip.'}</p>
+   ${!demo ? `<p id="allergy-count" role="status"></p>
+    <div id="allergy-selected" class="guest-picker-selected"></div>
+    <label>Find a guest<input id="allergy-search" type="search" autocomplete="off" placeholder="Type a name"></label>
+    <div id="allergy-results" class="guest-picker-results"></div>` : ''}
+   <p id="allergy-error" role="alert"></p>
+   <button id="allergy-preview" class="primary">Preview placement</button>
+  </form>`);
+ if (!demo) bindGuestPicker('allergy', eligible, selectedGuests, {
+  limit:required,
+  updateCount(count) {
+   $('#allergy-count').textContent = `${count} of ${required} guests selected`;
+   $('#allergy-preview').disabled = count !== required;
+  }
+ });
+ $('#allergy-form').onsubmit = event => {
+  event.preventDefault();
+  if (selectedGuests.size !== required) return;
+  try {
+   const candidate = compactPlacement(plan, [...selectedGuests],
+    layout => fitFurniture(layout, layout.doubleLimit, {alignTips:true}));
+   proposal('Automatic placement preview', candidate, () => chooseAllergyGuests(eligible, selectedGuests));
+  } catch (error) {
+   $('#allergy-error').textContent = error.message;
+  }
+ };
+}
+
+function proposal(title, candidate, goBack) {
  const people = new Map(plan.people.map(person => [person.id, person.name]));
  const changed = candidate.seats.filter(seat => candidate.assignments[seat.id] !== plan.assignments[seat.id]);
  const changes = changed.map(seat => `<li>${esc(seat.table)} · ${esc(seat.id)} ${esc(people.get(plan.assignments[seat.id]) || 'Empty')}
   → ${esc(people.get(candidate.assignments[seat.id]) || 'Empty')}</li>`).join('');
+ const allergyChairs = candidate.seats.filter(seat => seat.zone === 'service');
  dialog(title, `
+  ${goBack ? `<p>${Object.keys(candidate.assignments).length} seated · ${candidate.seats.length} chairs · ${allergyChairs.length} allergy places</p>
+   <div class="proposal-map">${layoutGraphic(candidate, true)}</div>` : ''}
   <p>${issues(plan).length} current issues → ${issues(candidate).length} proposed issues.</p>
   ${changes ? `<details><summary>Review ${changed.length} chair changes</summary><ul>${changes}</ul></details>` : ''}
   <p class="muted">Named separations come first. The planner also respects seating areas and tries to mix flights.</p>
-  <button id="accept" class="primary">Accept placement</button><button id="reject">Reject</button>`);
+  <div class="actions">
+   <button id="accept" class="primary">Accept placement</button>
+   ${goBack ? '<button id="back-to-allergies">Edit allergy selection</button>' : ''}
+   <button id="reject">Reject</button>
+  </div>`);
  $('#accept').onclick = () => update(candidate);
+ if (goBack) $('#back-to-allergies').onclick = goBack;
  $('#reject').onclick = () => {
   rejected = JSON.stringify(plan);
   $('#dialog').close();
@@ -642,14 +824,15 @@ function layoutGraphic(room, named = false) {
    else lines.push(word);
    return lines;
   }, []);
+  const allergySeat = named && seat.zone === 'service';
   return `<g transform="translate(${Number(seat.x)},${Number(seat.y)})">
-   <rect width="${chairWidth}" height="${chairHeight}" rx="7" fill="white" stroke="#8299a6"/>
+   <rect width="${chairWidth}" height="${chairHeight}" rx="7" fill="${allergySeat ? '#fff0d4' : 'white'}" stroke="${allergySeat ? '#aa7929' : '#8299a6'}"/>
    ${named ? lines.slice(0, 3).map((line, index) => `<text x="${chairWidth / 2}" y="${18 + 12 * index}" text-anchor="middle" font-size="11">${esc(line)}</text>`).join('') : ''}
   </g>`;
  }).join('');
  return `<svg class="layout-graphic" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${roomWidth} ${roomHeight(room)}"
   role="img" aria-label="${named ? 'Seating plan' : 'Table and chair layout without names'}" font-family="Arial, sans-serif" font-size="14" fill="#233d4c">
-  ${drawTables(room, !named)}
+  ${drawTables(room, {showTypes:!named})}
   ${chairs}
  </svg>`;
 }
@@ -738,22 +921,35 @@ function nameCardFace(person, orientation) {
 function tick(){if(!expiry||demo)return;const seconds=Math.ceil((new Date(expiry)-Date.now())/1000);if(seconds<=0){clear();login();toast('Your review session has ended. Ask Jack for a new code.');return;}if($('#timer'))$('#timer').textContent=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} remaining`;}
 setInterval(tick, 1000);
 setInterval(async () => {
- if (!role || demo || dirty || busy || $('#dialog')?.open || movingTopSeats || $('#room-preview')?.open) return;
- const session = reviewSession;
- const canRefresh = () => session === reviewSession && !demo && !dirty && !busy && !$('#dialog')?.open && !movingTopSeats && !$('#room-preview')?.open;
+ const versionAtStart = version;
+ const epoch = sessionEpoch;
+ const canRefresh = () => Boolean(role) && !demo && !dirty && !busy && version === versionAtStart &&
+  epoch === sessionEpoch && !$('#dialog')?.open && !movingTopSeats && !$('#room-preview')?.open;
+ if (!canRefresh()) return;
  try {
   const data = await rpc('read');
-  if (!canRefresh()) return;
-  plan = joinedRoom(data.plan);
-  version = data.version;
-  comments = data.comments;
+  if (!canRefresh() || data.version < version) return;
+  const nextComments = data.comments || [];
+  const changed = data.version !== version || JSON.stringify(nextComments) !== JSON.stringify(comments);
+  if (data.version !== version) {
+   plan = joinedRoom(data.plan);
+   savedPlan = plan;
+   version = data.version;
+   undoHistory.length = 0;
+  }
+  comments = nextComments;
   expiry = data.expires;
-  render();
+  if (changed) render();
  } catch {
   if (!canRefresh()) return;
   clear();
   toast('Access ended or the connection could not be verified. Sign in to retry.');
  }
 }, 20000);
-window.addEventListener('beforeunload',e=>{if(dirty&&!demo){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload', event => {
+ if (!demo && (dirty || busy)) {
+  event.preventDefault();
+  event.returnValue = '';
+ }
+});
 if(reviewSession&&config.url)load();else login();

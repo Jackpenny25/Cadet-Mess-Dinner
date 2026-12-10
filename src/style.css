@@ -73,6 +73,7 @@ body { background:#f4f6f7; }
 .sidebar-panel .guest .flight { width:4px; min-width:4px; height:19px; }
 .status { align-items:center; padding:9px 12px; margin-bottom:16px; }
 .status button { font-size:14px; padding:6px 10px; }
+#save-status { display:inline; color:#355164; }
 .more-actions { position:relative; }
 .more-actions summary { border:1px solid #cfdae2; padding:9px 12px; border-radius:7px; background:white; font-weight:500; }
 .more-menu { position:absolute; z-index:5; right:0; top:calc(100% + 5px); min-width:190px; display:grid; gap:5px; padding:8px; border:1px solid #cfdae2; border-radius:8px; background:white; box-shadow:0 9px 24px #17384a20; }
@@ -88,29 +89,37 @@ body { background:#f4f6f7; }
 .chair-toolbar button[aria-pressed="true"] { background:#e1effb; border-color:#648eb2; }
 .map-scroll { background:#eef3f5; overscroll-behavior-x:contain; }
 .room-map { min-width:1000px; max-width:1150px; }
-.room-map .seat {
+.room-place {
+ position:absolute;
+ height:60px;
+ display:flex;
+ align-items:center;
+ justify-content:center;
+ pointer-events:none;
+}
+.room-place[data-anchor='left'] { justify-content:flex-end; }
+.room-place[data-anchor='right'] { justify-content:flex-start; }
+.room-place .seat {
+ position:relative;
  width:max-content;
- min-width:min(70px, var(--chair-limit));
- max-width:var(--chair-limit);
+ min-width:min(70px, 100%);
+ max-width:100%;
  min-height:42px;
  height:auto;
  padding:6px 7px;
- transform:translate(-50%, -50%);
+ pointer-events:auto;
 }
-.room-map .left-chair { transform:translate(-100%, -50%); }
-.room-map .right-chair { transform:translateY(-50%); }
 .map .seat, .chair-list .seat { display:flex; align-items:center; gap:5px; }
 .map .seat .flight, .chair-list .seat .flight { flex:0 0 3px; width:3px; min-width:3px; height:19px; margin:0; }
 .map .seat strong, .chair-list .seat strong {
  min-width:0;
- font-size:13px;
+ font-size:clamp(.8125rem, calc(.7rem + .18vw), .9375rem);
  font-weight:650;
  line-height:1.2;
  overflow-wrap:break-word;
  text-wrap:pretty;
 }
 .room-map .seat strong {
- font-size:12px;
  display:-webkit-box;
  -webkit-box-orient:vertical;
  -webkit-line-clamp:3;
@@ -122,6 +131,7 @@ body { background:#f4f6f7; }
 .seat.allergy-seat:not(.invalid) { border-top:2px solid #aa7929; }
 .seat.empty-seat { background:#f8fafb; border-style:dashed; color:#486478; justify-content:center; }
 .room-tables { position:absolute; inset:0; width:100%; height:100%; color:#233d4c; fill:currentColor; pointer-events:none; }
+.room-label { position:absolute; line-height:22px; text-align:center; font-size:clamp(.8125rem, calc(.65rem + .28vw), 1rem); font-weight:650; pointer-events:none; }
 .tables-view { padding:12px 16px 16px; background:#eef3f5; }
 .table-picker { margin:0 0 12px; }
 .table-card { border:1px solid #d7e3e9; border-radius:10px; padding:10px; margin-bottom:10px; background:white; }
@@ -133,9 +143,11 @@ body { background:#f4f6f7; }
 .separation-picker { margin:14px 0; padding:0 12px 10px; border:1px solid #cbd9e2; border-radius:7px; }
 .separation-picker legend { padding:0 4px; font-weight:650; }
 .separation-picker .muted { margin:6px 0; }
-#separation-selected, #separation-results { display:flex; flex-wrap:wrap; gap:6px; }
-#separation-selected button { padding:5px 9px; border-radius:16px; }
-#separation-results button { padding:7px 10px; }
+#separation-selected, #separation-results, .guest-picker-selected, .guest-picker-results { display:flex; flex-wrap:wrap; gap:6px; }
+#separation-selected button, .guest-picker-selected button { padding:5px 9px; border-radius:16px; }
+#separation-results button, .guest-picker-results button { padding:7px 10px; }
+.proposal-map { background:#eef3f5; padding:8px; border-radius:8px; }
+.proposal-map svg { display:block; width:100%; max-height:52vh; }
 #room-preview { margin:0; inset:0; max-width:none; max-height:none; width:100%; height:100%; padding:0; border:0; border-radius:0; }
 #room-preview::backdrop { background:white; }
 .layout-presentation { height:100%; display:grid; grid-template-rows:auto minmax(0, 1fr); background:white; }
