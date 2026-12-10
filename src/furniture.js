@@ -70,19 +70,7 @@ export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null, {alig
   }
  }
 
- const tables = [];
- const step = Math.min(104, headWidth / top.length);
- const headCapacity = best[0].doubles * 2 + best[0].singles;
- let x = (roomWidth - headWidth) / 2;
- for (const type of tableTypes(best[0])) {
-  const width = headWidth * (type === 'double' ? 2 : 1) / headCapacity;
-  tables.push({group:head, id:'head', type, x, y:headY, width, height:headHeight});
-  x += width;
- }
- const seats = top.map((seat, index) => ({
-  ...seat, index, unit:'head', chair:'top', row:index,
-  x:roomWidth / 2 + (index - (top.length - 1) / 2) * step - chairWidth / 2, y:38
- }));
+ const {seats, tables} = arrangeTopTable(top, best[0]);
  groups.forEach((group, index) => {
   if (!group.length) return;
   const centre = 200 + 300 * index;
@@ -113,6 +101,36 @@ export function fitFurniture(plan, doubleLimit = plan.doubleLimit ?? null, {alig
    x:centre - chairWidth / 2, y:y + 37 - chairHeight / 2});
  });
  return {...plan, seats, tables, doubleLimit, joinedTables:true};
+}
+
+function arrangeTopTable(top, mix) {
+ const tables = [];
+ const step = Math.min(104, headWidth / top.length);
+ const headCapacity = mix.doubles * 2 + mix.singles;
+ let x = (roomWidth - headWidth) / 2;
+ for (const type of tableTypes(mix)) {
+  const width = headWidth * (type === 'double' ? 2 : 1) / headCapacity;
+  tables.push({group:head, id:'head', type, x, y:headY, width, height:headHeight});
+  x += width;
+ }
+ const seats = top.map((seat, index) => ({
+  ...seat, index, unit:'head', chair:'top', row:index,
+  x:roomWidth / 2 + (index - (top.length - 1) / 2) * step - chairWidth / 2, y:38
+ }));
+ return {seats, tables};
+}
+
+export function fitTopTable(candidate, previous) {
+ const prongTables = previous.tables.filter(table => table.group !== head);
+ const prongSeats = previous.seats.filter(seat => seat.side !== 'top');
+ const topSeats = candidate.seats.filter(seat => seat.side === 'top').sort((a, b) => a.index - b.index);
+ const maxDoubles = Math.ceil(Math.max(1, topSeats.length) / 2);
+ const remainingDoubles = previous.doubleLimit == null ? maxDoubles :
+  Math.max(0, previous.doubleLimit - prongTables.filter(table => table.type === 'double').length);
+ const doubles = Math.min(maxDoubles, remainingDoubles);
+ const singles = Math.max(0, Math.max(1, topSeats.length) - 2 * doubles);
+ const {seats, tables} = arrangeTopTable(topSeats, {doubles, singles});
+ return {...candidate, seats:[...seats, ...prongSeats], tables:[...tables, ...prongTables], joinedTables:true};
 }
 
 export function tridentDrawing(tables) {

@@ -1,8 +1,11 @@
 import {accessMenu} from './access-menu.js';
 import {blank, compactPlacement, guestSeat, issues, move, parseRoster, rankCorrections,
  ranks, recommendation, reconfigureSeats, reservedCentreSeat, rosterNameKey, setCentreGuests, swapTopSeats, zoneLabels} from './planner.js';
-import {chairHeight, chairWidth, fitFurniture, furnitureCounts, joinedRoom, prongs, roomWidth, tridentDrawing} from './furniture.js';
+import {chairHeight, chairWidth, fitFurniture, fitTopTable, furnitureCounts, joinedRoom, prongs, roomWidth, tridentDrawing} from './furniture.js';
 import {config} from './config.js';
+const organiserName = 'FS Penny';
+const organiserAccount = 'Jack';
+const squadronNumber = '2427';
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let plan=blank(),version=0,role='',comments=[],invites=[],selected='',paint='',demo=false,dirty=false,busy=false,expiry=null,suggestion=null,rejected='',reviewLink=sessionStorage.getItem('dinner:reviewLink')||'',reviewName=sessionStorage.getItem('dinner:reviewName')||'';
 let reviewSession=sessionStorage.getItem('dinner:reviewSession')||'',suggestTimer;
@@ -15,14 +18,78 @@ let mapView, focusTable = 'Top table', guestsExpanded, issuesExpanded = false;
 smallScreen.addEventListener('change', () => { if (role && !$('#dialog')?.open && !$('#room-preview')?.open) render(); });
 const hash=new URLSearchParams(location.hash.slice(1));if(hash.has('link')){reviewLink=hash.get('link');reviewSession='';sessionStorage.setItem('dinner:reviewLink',reviewLink);sessionStorage.removeItem('dinner:reviewSession');history.replaceState(null,'',location.pathname+location.search);}
 function toast(message){$('#toast').textContent=message;setTimeout(()=>$('#toast').textContent='',6000);}
-async function api(path,body){const r=await fetch(config.url+path,{method:'POST',headers:{apikey:config.key,'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});const data=await r.json();if(!r.ok||data.error)throw Error(data.error||data.message||'Request failed');return data;}
+async function api(path, body) {
+ const response = await fetch(config.url + path, {
+  method:'POST', headers:{apikey:config.key, 'Content-Type':'application/json'},
+  body:JSON.stringify(body), cache:'no-store'
+ });
+ const data = await response.json();
+ if (!response.ok || data.error) {
+  const message = data.error || data.message || 'Request failed';
+  throw Error(message === `Only ${organiserAccount} can change seating or access`
+   ? `Only ${organiserName} can change seating or access` : message);
+ }
+ return data;
+}
 async function rpc(action,payload={}){return api('/rest/v1/rpc/dinner_api',{action,payload:{...payload,session:reviewSession,name:payload.name??reviewName}});}
 function clear(){reviewSession='';sessionStorage.removeItem('dinner:reviewSession');plan=blank();resetPersistence();comments=[];role='';expiry=null;selected='';suggestion=null;movingTopSeats=false;firstTopSeat='';$('#printout')?.remove();$('#room-preview')?.close();render();}
-function login(){
- $('#app').innerHTML=`<main class="welcome"><div class="crest">2427 <span>SEATING STUDIO</span></div><h1>A place for everyone.</h1><p>Plan the mess dinner, resolve seating issues and bring the flights together.</p><h2>${reviewLink?'Permanent review link':'Reviewer access'}</h2><form id="reviewLogin"><label>Your name<input name="name" required minlength="2" maxlength="100" autocomplete="name"></label>${reviewLink?'':'<label>Your access code<input name="code" required minlength="4" maxlength="64" autocomplete="off"></label>'}<p class="muted">${reviewLink?'This link does not expire. Enter your name so comments show who wrote them.':'Your code is single-use. The timer starts when you enter the plan.'}</p><button class="primary">Open seating plan</button></form><details><summary>Organiser sign-in</summary><form id="ownerLogin"><label>Username<input name="username" required autocomplete="username" value="Jack"></label><label>Password<input name="password" type="password" required autocomplete="current-password"></label><button class="primary">Sign in as organiser</button></form></details><p class="muted">Only the organiser can move guests. Reviewers can view and comment.</p><button id="demo">Explore demonstration</button></main>`;
- $('#demo').onclick=()=>{demo=true;role='owner';plan=fitFurniture(blank());resetPersistence();render();};
- async function enter(e,owner){e.preventDefault();const f=new FormData(e.target),b=e.target.querySelector('button');b.disabled=true;try{const data=await rpc(owner?'owner_login':reviewLink?'link_login':'code_login',owner?{username:f.get('username'),password:f.get('password')}:{name:f.get('name'),code:f.get('code'),link:reviewLink});reviewSession=data.session;reviewName=data.name;sessionStorage.setItem('dinner:reviewSession',reviewSession);sessionStorage.setItem('dinner:reviewName',reviewName);await load();if(role==='reviewer')guide();}catch(err){toast(err.message);b.disabled=false;}}
- $('#reviewLogin').onsubmit=e=>enter(e,false);$('#ownerLogin').onsubmit=e=>enter(e,true);
+function login() {
+ $('#app').innerHTML = `<main class="welcome">
+  <div class="welcome-identity">
+   <span class="unit-mark">${squadronNumber}</span>
+   <h1>Cadet Mess Dinner</h1>
+   <p>Seating planner</p>
+   <div class="welcome-plan" aria-hidden="true"><span></span><span></span><span></span></div>
+  </div>
+  <div class="welcome-access">
+   <h2>${reviewLink ? 'Permanent review link' : 'Reviewer access'}</h2>
+   <form id="reviewLogin">
+    <label>Your name<input name="name" required minlength="2" maxlength="100" autocomplete="name"></label>
+    ${reviewLink ? '' : '<label>Your access code<input name="code" required minlength="4" maxlength="64" autocomplete="off"></label>'}
+    <p class="muted">${reviewLink ? 'Your name appears on any notes you add.' : 'Your code is single-use. The timer starts when you enter the plan.'}</p>
+    <button class="primary">Open seating plan</button>
+   </form>
+   <details class="owner-access"><summary>Organiser sign-in</summary>
+    <form id="ownerLogin">
+     <label>Username<input name="username" required autocomplete="username" value="${organiserName}"></label>
+     <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+     <button class="primary">Sign in as organiser</button>
+    </form>
+   </details>
+   <button id="demo" class="demo-link">Explore demonstration</button>
+  </div>
+ </main>`;
+ $('#demo').onclick = () => {
+  demo = true;
+  role = 'owner';
+  plan = fitFurniture(blank());
+  resetPersistence();
+  render();
+ };
+ async function enter(event, owner) {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  const button = event.target.querySelector('button');
+  button.disabled = true;
+  const username = String(form.get('username') ?? '').trim();
+  const account = username.toLowerCase() === organiserName.toLowerCase() ? organiserAccount : username;
+  const payload = owner ? {username:account, password:form.get('password')} :
+   {name:form.get('name'), code:form.get('code'), link:reviewLink};
+  try {
+   const data = await rpc(owner ? 'owner_login' : reviewLink ? 'link_login' : 'code_login', payload);
+   reviewSession = data.session;
+   reviewName = data.name;
+   sessionStorage.setItem('dinner:reviewSession', reviewSession);
+   sessionStorage.setItem('dinner:reviewName', reviewName);
+   await load();
+   if (role === 'reviewer') guide();
+  } catch (error) {
+   toast(error.message);
+   button.disabled = false;
+  }
+ }
+ $('#reviewLogin').onsubmit = event => enter(event, false);
+ $('#ownerLogin').onsubmit = event => enter(event, true);
 }
 async function load(){try{if(!reviewSession)return login();const data=await rpc('read');plan=joinedRoom(data.plan);version=data.version;role=data.role;comments=data.comments||[];expiry=data.expires;resetPersistence();render();}catch(e){clear();login();toast(e.message);}}
 function resetPersistence() {
@@ -79,21 +146,47 @@ function updateSaveStatus() {
 }
 
 function personLabel(p){return `${p.rank==='Cdt'?'':p.rank+' '}${p.name}`;}
-function seatMarkup(seat, person, flagged, owner) {
+const notesIcon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2.5h6.2l3 3v8H3.5zM9.5 2.8v3h2.9M5.7 8h4.9m-4.9 2.4h4.9"/></svg>';
+const lockIcon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 9.8v1"/></svg>';
+
+function guestInfoLabels(owner) {
+ const reviewNotes = new Set(comments.filter(comment => comment.person && comment.body?.trim()).map(comment => comment.person));
+ const separated = new Set(owner ? plan.people.flatMap(person => person.avoid?.length ? [person.id, ...person.avoid] : []) : []);
+ return new Map(plan.people.map(person => {
+  const details = [];
+  if (person.note?.trim()) details.push('Organiser note');
+  if (reviewNotes.has(person.id)) details.push('Review notes');
+  if (person.area === 'service' || person.allergy?.trim()) details.push('Dietary details');
+  if (separated.has(person.id)) details.push('Seating restrictions');
+  return [person.id, details.join(' · ')];
+ }));
+}
+
+function guestName(person, info) {
+ return `<span class="guest-name"><strong class="rank-${esc(person.rank)}">${esc(personLabel(person))}</strong>
+  ${info ? `<span class="guest-note-mark" title="${esc(info)}" aria-hidden="true">${notesIcon}</span>` : ''}</span>`;
+}
+
+function flightLabel(flight) {
+ return /^[1-4]$/.test(flight) ? `${flight} Flight` : flight === 'HQ' ? 'HQ' : '';
+}
+
+function seatMarkup(seat, person, flagged, owner, info) {
  const fixedCentre = reservedCentreSeat(plan, seat.id);
  const locked = seat.locked || fixedCentre;
  const active = movingTopSeats ? firstTopSeat === seat.id : Boolean(person && person.id === selected);
  const label = person ? personLabel(person) : `Empty chair ${seat.id}`;
  const provisional = plan.provisionalAllergySeats?.includes(seat.id);
- const accessibleLabel = owner && provisional ? `${label} · Temporary allergy place` : label;
- const flight = person?.flight && person.flight !== 'HQ'
-  ? `<span class="flight f${esc(person.flight)}" aria-hidden="true"></span>` : '';
+ const lockLabel = owner && locked ? fixedCentre ? 'Fixed centre seat' : 'Locked seat' : '';
+ const flight = flightLabel(person?.flight);
+ const accessibleLabel = [label, flight, info, lockLabel, owner && provisional ? 'Temporary allergy place' : ''].filter(Boolean).join(' · ');
+ const rail = flight && person.flight !== 'HQ' ? `<span class="flight-rail f${esc(person.flight)}" aria-hidden="true"></span>` : '';
  return `<button class="seat ${seat.zone === 'service' && !provisional ? 'allergy-seat' : ''} ${owner && provisional ? 'provisional-chair' : ''}
-  ${person ? 'occupied' : 'empty-seat'} ${flagged ? 'invalid' : ''} ${active ? 'selected' : ''}${owner && locked ? ' fixed-chair' : ''}"
+  ${person ? 'occupied' : 'empty-seat'} ${flagged ? 'invalid' : ''} ${active ? 'selected' : ''}${lockLabel ? ' fixed-chair' : ''}"
   id="seat-${esc(seat.id)}" data-seat="${esc(seat.id)}" aria-label="${esc(accessibleLabel)}" title="${esc(accessibleLabel)}"
   ${person && owner && !locked && !movingTopSeats ? 'draggable="true"' : ''}>
-  ${person ? `${flight}<strong class="rank-${esc(person.rank)}">${esc(label)}</strong>` : '<span>Empty</span>'}
-  ${owner && locked ? '<span class="seat-lock" title="Fixed chair" aria-label="Fixed chair">🔒</span>' : ''}
+  ${person ? `${rail}${guestName(person, info)}` : '<span>Empty</span>'}
+  ${lockLabel ? `<span class="seat-lock" title="${lockLabel}" aria-hidden="true">${lockIcon}</span>` : ''}
  </button>`;
 }
 
@@ -104,8 +197,8 @@ function roomHeight(room) {
 function drawTables(room, {showTypes = false, showLabels = true} = {}) {
  const {outline, seams, labels} = tridentDrawing(room.tables);
  return `<g class="table-drawing">
-  <path d="${outline}" fill="#d8e3e9" stroke="#7c95a4"/>
-  ${seams.map(([x1, y1, x2, y2]) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#a8bfcd"/>`).join('')}
+  <path d="${outline}" fill="#e0e4df" stroke="#88968f"/>
+  ${seams.map(([x1, y1, x2, y2]) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#aeb9b2"/>`).join('')}
   ${showLabels ? labels.map(label => `<text x="${label.x}" y="${label.y}" text-anchor="middle" dominant-baseline="central"
    font-weight="600" font-size="${label.text === 'Top table' ? 17 : 13}">${esc(label.text)}</text>`).join('') : ''}
   ${showTypes ? room.tables.map(table => {
@@ -195,6 +288,7 @@ function render() {
  const warnings = issues(plan);
  const flagged = new Set(warnings.flatMap(warning => [warning.person, warning.other]).filter(Boolean));
  const people = new Map(plan.people.map(person => [person.id, person]));
+ const infoById = guestInfoLabels(owner);
  if (!people.has(selected)) selected = '';
  const room = joinedRoom(plan);
  const showRoom = mapView === 'room' || (!mapView && !smallScreen.matches);
@@ -203,10 +297,10 @@ function render() {
  const guestFilter = $('#search')?.value || '';
  const chairMarkup = seat => {
   const person = people.get(plan.assignments[seat.id]);
-  return seatMarkup(seat, person, flagged.has(person?.id), owner);
+  return seatMarkup(seat, person, flagged.has(person?.id), owner, infoById.get(person?.id));
  };
  $('#app').innerHTML = `<header>
-  <a class="brand" href="./">Mess dinner</a>
+  <a class="brand" href="./"><span class="unit-mark">${squadronNumber}</span><span>Mess dinner</span></a>
   <div class="header-right"><span class="badge">${demo ? 'Demo' : owner ? 'Organiser' : 'NCO review'}</span>
    <span id="timer"></span><button id="help">Guide</button><button id="logout">Sign out</button>
   </div></header>
@@ -235,10 +329,15 @@ function render() {
      <summary>Guests <span>${plan.people.length}</span></summary>
      <input id="search" aria-label="Search guests" placeholder="Find a guest…" value="${esc(guestFilter)}">
      ${owner ? '<div class="actions"><button id="add">Add guest</button><button id="import">Import CSV</button></div>' : ''}
-     <div id="guests">${plan.people.map(person => `<button data-person="${esc(person.id)}" class="guest"
-      ${owner && !guestSeat(plan, person.id)?.locked && !plan.centreGuests?.includes(person.id) && !movingTopSeats ? 'draggable="true"' : ''}>
-      <span class="flight f${esc(person.flight)}" aria-hidden="true"></span>
-      <strong class="rank-${esc(person.rank)}">${esc(personLabel(person))}</strong></button>`).join('') || '<p class="empty">Add guests or import a roster.</p>'}</div>
+     <div id="guests">${plan.people.map(person => {
+      const info = infoById.get(person.id);
+      const flight = flightLabel(person.flight);
+      const label = [personLabel(person), flight, info].filter(Boolean).join(' · ');
+      return `<button data-person="${esc(person.id)}" class="guest" aria-label="${esc(label)}"
+       ${owner && !guestSeat(plan, person.id)?.locked && !plan.centreGuests?.includes(person.id) && !movingTopSeats ? 'draggable="true"' : ''}>
+       <span class="flight-badge ${flight ? `f${esc(person.flight)}` : ''}" title="${esc(flight || 'Unassigned flight')}" aria-hidden="true">${esc(flight ? person.flight : '·')}</span>
+       ${guestName(person, info)}</button>`;
+     }).join('') || '<p class="empty">Add guests or import a roster.</p>'}</div>
     </details>
     <details class="panel sidebar-panel" id="general-panel" ${issuesExpanded ? 'open' : ''}>
      <summary>General issues <span>${comments.filter(comment => !comment.person).length}</span></summary>
@@ -685,8 +784,14 @@ function editLayout() {
   try {
    const top = Number(data.get('top'));
    if (!top && counts.every(count => !count)) throw Error('Keep at least one chair in the layout.');
+   const currentRoom = joinedRoom(plan);
+   const sameProngs = doubleLimit === (plan.doubleLimit ?? null) && prongs.every((name, index) => {
+    const seats = plan.seats.filter(seat => seat.table === name);
+    const tip = seats.find(seat => seat.side === 'end');
+    return counts[index] === seats.length && endSeats[index] === (tip?.zone ?? '');
+   });
    const next = reconfigureSeats({...plan, centreGuests}, counts, top, endSeats,
-    candidate => fitFurniture(candidate, doubleLimit));
+    candidate => sameProngs ? fitTopTable(candidate, currentRoom) : fitFurniture(candidate, doubleLimit));
    const unseated = Object.keys(plan.assignments).length - Object.keys(next.assignments).length;
    if (unseated && !confirm(`This change removes chairs for ${unseated} guests. Apply anyway?`)) return;
    next.title = data.get('title');
@@ -846,7 +951,15 @@ function suggest() {
 }
 
 async function share(){return accessMenu({rpc,dialog,toast,esc,demo,dirty});}
-function guide(){dialog('NCO quick guide','<ol><li>Enter your name and the code Jack gave you, or open the permanent review link and enter your name. Codes are single-use and timed; permanent links have no expiry.</li><li>Click a guest to see their area, dietary requirements and notes.</li><li>Add observations under that guest, or use General issues for wider questions. Your name and time appear on each note.</li><li>The organiser controls seating. Red cards indicate a seating rule to resolve.</li><li>A timed session closes when its duration ends. Ask Jack for a new code if needed. Permanent links continue to work unless Jack revokes them.</li></ol>');}
+function guide() {
+ dialog('NCO quick guide', `<ol class="guide-steps">
+  <li>Enter your name and the code ${organiserName} gave you. If you have a permanent review link, open it and enter your name.</li>
+  <li>Tap a guest to read their details or leave a note. The note icon beside a name shows there are details to check.</li>
+  <li>Use <strong>General issues</strong> for anything about the whole plan. Your name and the time appear on each note.</li>
+  <li>${organiserName} manages seating. Highlighted chairs indicate a seating rule to resolve.</li>
+  <li>Codes are single-use, and your timer starts when you open the plan. Ask ${organiserName} for a new code if it expires. Permanent links work until ${organiserName} revokes them.</li>
+ </ol>`);
+}
 function layoutGraphic(room, named = false, {showTemporary = false} = {}) {
  const people = named ? new Map(room.people.map(person => [person.id, person])) : null;
  const chairs = room.seats.map(seat => {
@@ -955,7 +1068,7 @@ function nameCardFace(person, orientation) {
   <strong class="rank-${esc(person.rank)}">${esc(`${person.rank} ${person.name}`)}</strong>
  </div>`;
 }
-function tick(){if(!expiry||demo)return;const seconds=Math.ceil((new Date(expiry)-Date.now())/1000);if(seconds<=0){clear();login();toast('Your review session has ended. Ask Jack for a new code.');return;}if($('#timer'))$('#timer').textContent=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} remaining`;}
+function tick(){if(!expiry||demo)return;const seconds=Math.ceil((new Date(expiry)-Date.now())/1000);if(seconds<=0){clear();login();toast(`Your review session has ended. Ask ${organiserName} for a new code.`);return;}if($('#timer'))$('#timer').textContent=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} remaining`;}
 setInterval(tick, 1000);
 setInterval(async () => {
  const versionAtStart = version;

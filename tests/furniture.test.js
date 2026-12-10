@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {arrangeWithLocks, blank, centreSeats, compactPlacement, issues, layout, move, neighbours, optimise, reconfigureSeats,
  score, setCentreGuests, swapTopSeats} from '../src/planner.js';
-import {chairWidth, fitFurniture, joinedRoom, roomWidth, tridentDrawing} from '../src/furniture.js';
+import {chairWidth, fitFurniture, fitTopTable, joinedRoom, roomWidth, tridentDrawing} from '../src/furniture.js';
 
 const guest = (id, area = 'main', flight = '', avoid = []) => ({id, name:id, area, flight, avoid});
 const random = () => {
@@ -163,6 +163,14 @@ test('the compact preview seats 61 people in 61 chairs with four allergy places 
  assert.deepEqual(pending.provisionalAllergySeats.map(id => pending.assignments[id]), [leftGuest, rightGuest]);
  assert.deepEqual(pending.provisionalAllergySeats.map(id => pending.seats.find(seat => seat.id === id).chair), ['left', 'south']);
  assert.deepEqual(issues(pending), []);
+
+ const changedTop = reconfigureSeats(pending, [19, 19, 17], 8, ['service', 'service', 'service'],
+  next => fitTopTable(next, pending));
+ assert.equal(changedTop.seats.filter(seat => seat.side === 'top').length, 8);
+ assert.deepEqual(changedTop.seats.filter(seat => seat.side !== 'top'), pending.seats.filter(seat => seat.side !== 'top'));
+ assert.deepEqual(changedTop.tables.filter(table => table.id !== 'head'), pending.tables.filter(table => table.id !== 'head'));
+ assert.deepEqual(centreSeats(changedTop).map(seat => changedTop.assignments[seat.id]), pending.centreGuests);
+ assert.deepEqual(changedTop.provisionalAllergySeats, pending.provisionalAllergySeats);
 });
 
 test('provisional chairs keep reminders separate from confirmed allergy requirements', () => {
