@@ -9,7 +9,22 @@ const headHeight = 62;
 const headWidth = 800;
 
 export function joinedRoom(plan) {
- return plan.joinedTables ? plan : fitFurniture(plan);
+ if (!plan.joinedTables || !Array.isArray(plan.tables)) return fitFurniture(plan);
+ const headTables = plan.tables.filter(table => table.group === head);
+ if (!headTables.length) return fitFurniture(plan);
+ const edge = headTables[0].y + headTables[0].height;
+ const left = Math.min(...headTables.map(table => table.x));
+ const right = Math.max(...headTables.map(table => table.x + table.width));
+ const connected = prongs.every(group => {
+  const tables = plan.tables.filter(table => table.group === group).sort((a, b) => a.y - b.y);
+  if (!tables.length) return !plan.seats.some(seat => seat.table === group);
+  return tables.every((table, index) => {
+   const previous = tables[index - 1];
+   return table.x >= left && table.x + table.width <= right &&
+    table.y === (previous ? previous.y + previous.height : edge);
+  });
+ });
+ return connected ? plan : fitFurniture(plan);
 }
 
 function tableOptions(places, doubleCapacity, singleCapacity) {

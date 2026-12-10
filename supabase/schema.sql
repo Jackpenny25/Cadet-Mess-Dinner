@@ -29,6 +29,42 @@ begin
  end loop;
  if (select count(*)<>count(distinct value) from jsonb_each_text(doc->'assignments')) then raise exception 'Guest seated twice';end if;
 end;$$;
+create function dinner_private.keep_prongs_joined() returns trigger language plpgsql set search_path='' as $$
+declare
+ head_edge numeric;
+ reload_message constant text := 'Reload the planner before saving. The table prongs must stay joined to the top table.';
+begin
+ if old.document->'joinedTables' is distinct from 'true'::jsonb and
+    new.document->'joinedTables' is distinct from 'true'::jsonb then
+  return new;
+ end if;
+ if new.document->'joinedTables' is distinct from 'true'::jsonb or
+    jsonb_typeof(new.document->'tables') is distinct from 'array' then
+  raise exception '%', reload_message;
+ end if;
+ select (body->>'y')::numeric + (body->>'height')::numeric into head_edge
+  from jsonb_array_elements(new.document->'tables') as body
+  where body->>'group' = 'Top table' limit 1;
+ if head_edge is null or exists (
+  select 1 from (
+   select (body->>'y')::numeric as edge,
+    lag((body->>'y')::numeric + (body->>'height')::numeric)
+     over (partition by body->>'group' order by (body->>'y')::numeric) as previous_edge
+   from jsonb_array_elements(new.document->'tables') as body where body->>'group' <> 'Top table'
+  ) as prongs where edge is distinct from coalesce(previous_edge, head_edge)
+ ) or exists (
+  select 1 from jsonb_array_elements(new.document->'seats') as seat
+  where seat->>'table' <> 'Top table' and not exists (
+   select 1 from jsonb_array_elements(new.document->'tables') as body where body->>'group' = seat->>'table'
+  )
+ ) then
+  raise exception '%', reload_message;
+ end if;
+ return new;
+end;$$;
+revoke all on function dinner_private.keep_prongs_joined() from public,anon,authenticated;
+create trigger keep_prongs_joined before update of document on dinner_private.plan
+ for each row execute function dinner_private.keep_prongs_joined();
 create function dinner_private.handle(action text,payload jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
 declare owner_ok boolean:=false; email text; i dinner_private.invites; current_plan dinner_private.plan; author_name text; secret text; now_time timestamptz:=clock_timestamp(); result jsonb;
 begin

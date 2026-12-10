@@ -101,3 +101,14 @@ test('old floor plans open as a connected trident with seams for both table type
  assert.ok(room.tables.some(table => table.type === 'single'));
  assert.equal(room.tables.filter(table => table.type === 'double').length, 4);
 });
+
+test('a stale version cannot make a split layout appear joined by keeping the saved flag', () => {
+ const room = fitFurniture(blank());
+ room.assignments = {T1:'head-guest', '1-1':'prong-guest'};
+ const stale = {...room, tables:room.tables.map(table => table.group === 'Top table'
+  ? table : {...table, y:table.y + 102 * table.number})};
+ assert.equal(stale.joinedTables, true);
+ const repaired = joinedRoom(stale);
+ assert.deepEqual(repaired.tables, room.tables);
+ assert.deepEqual(repaired.assignments, room.assignments);
+});
