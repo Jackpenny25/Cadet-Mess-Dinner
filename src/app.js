@@ -1,5 +1,6 @@
+import {cutStacks, reverseSheet, walkingOrder} from './placards.js';
 import {accessMenu} from './access-menu.js';
-import {blank, compactPlacement, guestSeat, issues, move, moveToOpenPosition, parseRoster, rankCorrections,
+import {blank, autoPlacement, acrossAisle, neighbours, separationRules, guestSeat, issues, move, moveToOpenPosition, parseRoster, rankCorrections,
  ranks, recommendation, reconfigureSeats, reservedCentreSeat, rosterNameKey, setCentreGuests, swapTopSeats, zoneLabels} from './planner.js';
 import {chairHeight, chairWidth, fitFurniture, fitTopTable, furnitureCounts, joinedRoom, openProngPositions, prongs, roomWidth, tridentDrawing} from './furniture.js';
 import {config} from './config.js';
@@ -14,7 +15,7 @@ let savedPlan = plan, saveTimer, savePromise, unconfirmedSave, saveError = '', s
 const undoHistory = [];
 const smallScreen = matchMedia('(max-width: 700px)');
 const roomResize = new ResizeObserver(([entry]) => positionRoom(entry.target));
-let mapView, focusTable = 'Top table', guestsExpanded, issuesExpanded = false;
+let mapView, focusTable = 'Top table', guestsExpanded = false, inspected = '', colourFlights = true, editingRoom = false;
 smallScreen.addEventListener('change', () => { if (role && !$('#dialog')?.open && !$('#room-preview')?.open) render(); });
 const hash=new URLSearchParams(location.hash.slice(1));if(hash.has('link')){reviewLink=hash.get('link');reviewSession='';sessionStorage.setItem('dinner:reviewLink',reviewLink);sessionStorage.removeItem('dinner:reviewSession');history.replaceState(null,'',location.pathname+location.search);}
 function toast(message){$('#toast').textContent=message;setTimeout(()=>$('#toast').textContent='',6000);}
@@ -32,11 +33,11 @@ async function api(path, body) {
  return data;
 }
 async function rpc(action,payload={}){return api('/rest/v1/rpc/dinner_api',{action,payload:{...payload,session:reviewSession,name:payload.name??reviewName}});}
-function clear(){reviewSession='';sessionStorage.removeItem('dinner:reviewSession');plan=blank();resetPersistence();comments=[];role='';expiry=null;selected='';suggestion=null;movingTopSeats=false;firstTopSeat='';$('#printout')?.remove();$('#room-preview')?.close();render();}
+function clear(){inspected="";guestsExpanded=false;editingRoom=false;paint="";demoVersions=[];reviewSession='';sessionStorage.removeItem('dinner:reviewSession');plan=blank();resetPersistence();comments=[];role='';expiry=null;selected='';suggestion=null;movingTopSeats=false;firstTopSeat='';$('#printout')?.remove();$('#room-preview')?.close();render();}
 function login() {
  $('#app').innerHTML = `<main class="welcome">
   <div class="welcome-identity">
-   <span class="unit-mark">${squadronNumber}</span>
+   <span class="unit-mark"><i class="roundel"></i>${squadronNumber}</span>
    <h1>Cadet Mess Dinner</h1>
    <p>Seating planner</p>
    <div class="welcome-plan" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -107,7 +108,7 @@ function resetPersistence() {
 }
 
 function update(next, {remember = true} = {}) {
- if (next === plan) return;
+ if (next === plan || plan.finalised || role !== 'owner') return;
  if (remember) {
   undoHistory.push(plan);
   if (undoHistory.length > 20) undoHistory.shift();
@@ -120,7 +121,7 @@ function update(next, {remember = true} = {}) {
  scheduleSave();
  clearTimeout(suggestTimer);
  suggestTimer = setTimeout(() => {
-  if (role === 'owner' && issues(plan).length) {
+  if (role === 'owner' && !plan.finalised && issues(plan).length) {
    suggestion = recommendation(plan);
    if (suggestion) toast('A seating improvement is available. Select Suggest a move to review it.');
   }
@@ -153,12 +154,12 @@ const lockIcon = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" str
 
 function guestInfoLabels(owner) {
  const reviewNotes = new Set(comments.filter(comment => comment.person && comment.body?.trim()).map(comment => comment.person));
- const separated = new Set(owner ? plan.people.flatMap(person => person.avoid?.length ? [person.id, ...person.avoid] : []) : []);
+ const separated = new Set(owner ? [...separationRules(plan)].flatMap(([id,others]) => others.size ? [id,...others] : []) : []);
  return new Map(plan.people.map(person => {
   const details = [];
-  if (person.note?.trim()) details.push('Organiser note');
+  if (owner && person.note?.trim()) details.push('Organiser note');
   if (reviewNotes.has(person.id)) details.push('Review notes');
-  if (person.area === 'service' || person.allergy?.trim()) details.push('Dietary details');
+  if (person.area === 'service' || person.specialService || person.allergy?.trim()) details.push('Special service');
   if (separated.has(person.id)) details.push('Seating restrictions');
   return [person.id, details.join(' · ')];
  }));
@@ -184,7 +185,7 @@ function seatMarkup(seat, person, flagged, owner, info) {
  const rail = flight && person.flight !== 'HQ' ? `<span class="flight-rail f${esc(person.flight)}" aria-hidden="true"></span>` : '';
  return `<button class="seat ${seat.zone === 'service' ? 'allergy-seat' : ''}
   ${person ? 'occupied' : 'empty-seat'} ${flagged ? 'invalid' : ''} ${active ? 'selected' : ''}${lockLabel ? ' fixed-chair' : ''}"
-  id="seat-${esc(seat.id)}" data-seat="${esc(seat.id)}" aria-label="${esc(accessibleLabel)}" title="${esc(accessibleLabel)}"
+  id="seat-${esc(seat.id)}" data-side="${esc(seat.chair)}" data-seat="${esc(seat.id)}" aria-label="${esc(accessibleLabel)}" title="${esc(accessibleLabel)}"
   ${person && owner && !locked && !movingTopSeats ? 'draggable="true"' : ''}>
   ${person ? `${rail}${guestName(person, info)}` : '<span>Empty</span>'}
   ${lockLabel ? `<span class="seat-lock" title="${lockLabel}" aria-hidden="true">${lockIcon}</span>` : ''}
@@ -212,8 +213,8 @@ function drawTables(room, {showTypes = false, showLabels = true} = {}) {
 }
 
 function roomMarkup(room, chairMarkup, positions) {
- const height = roomHeight(room);
- const verticalScale = .8;
+ const height = Math.max(...room.seats.map(s => s.y + 66), ...room.tables.map(t => t.y+t.height+10));
+ const verticalScale = .55;
  const tables = new Map(room.tables.map(table => [table.id, table]));
  const topXs = room.seats.filter(seat => seat.side === 'top').map(seat => seat.x).sort((a, b) => a - b);
  const topWidth = Math.min(128, ...topXs.slice(1).map((x, index) => x - topXs[index] - 5));
@@ -222,7 +223,7 @@ function roomMarkup(room, chairMarkup, positions) {
   <div class="map room-map" style="height:${Math.ceil(height * verticalScale)}px">
    <svg class="room-tables" viewBox="0 0 ${roomWidth} ${height}" preserveAspectRatio="none" aria-hidden="true">${drawTables(room, {showLabels:false})}</svg>
    ${labels.map(label => `<span class="room-label" data-room-x="${label.x}" data-room-width="${label.text === 'Top table' ? 132 : 86}"
-    style="top:${Math.round(label.y * verticalScale) - 11}px">${esc(label.text)}</span>`).join('')}
+    style="top:${Math.round(label.y * verticalScale) - 11}px">${esc(roomNames[label.text] || label.text)}</span>`).join('')}
    ${positions.map(seat => {
     const table = tables.get(seat.unit);
     const left = seat.chair === 'left';
@@ -230,7 +231,7 @@ function roomMarkup(room, chairMarkup, positions) {
     const x = left ? table.x - 4 : right ? table.x + table.width + 4 : seat.x + chairWidth / 2;
     const y = Math.round((seat.y + chairHeight / 2) * verticalScale);
     return `<div class="room-place" data-room-x="${x}" data-room-width="${seat.side === 'top' ? topWidth : 100}"
-     data-anchor="${left ? 'left' : right ? 'right' : 'centre'}" style="top:${y - 30}px">${chairMarkup(seat)}</div>`;
+     data-anchor="${left ? 'left' : right ? 'right' : 'centre'}" style="top:${y - 21}px">${chairMarkup(seat)}</div>`;
    }).join('')}
   </div>
  </div>`;
@@ -254,7 +255,7 @@ function tableMarkup(room, chairMarkup, positions) {
  const units = [...new Set(room.tables.filter(table => seats.some(seat => seat.unit === table.id)).map(table => table.id))];
  return `<div class="tables-view">
   <label class="table-picker">Table<select id="table-picker">${groups.map(group =>
-   `<option ${group === focusTable ? 'selected' : ''}>${group}</option>`).join('')}</select></label>
+   `<option value="${group}" ${group === focusTable ? 'selected' : ''}>${roomNames[group]}</option>`).join('')}</select></label>
   ${units.map(unit => {
    const table = room.tables.find(table => table.id === unit);
    const chairs = seats.filter(seat => seat.unit === unit).sort((a, b) =>
@@ -267,10 +268,24 @@ function tableMarkup(room, chairMarkup, positions) {
  </div>`;
 }
 
+document.addEventListener('click', event => {
+ for (const menu of document.querySelectorAll('.more-actions[open]')) {
+  if (!menu.contains(event.target)) menu.open = false;
+ }
+ const matches = $('#matches');
+ if (matches && !event.target.closest('.finder')) matches.hidden = true;
+});
+
 function render() {
  roomResize.disconnect();
  if (!role) return login();
- const owner = role === 'owner';
+ const owner = role === 'owner' && !plan.finalised;
+ if (!owner) {
+  selected = '';
+  paint = '';
+  movingTopSeats = false;
+  editingRoom = false;
+ }
  const warnings = issues(plan);
  const flagged = new Set(warnings.flatMap(warning => [warning.person, warning.other]).filter(Boolean));
  const people = new Map(plan.people.map(person => [person.id, person]));
@@ -287,74 +302,110 @@ function render() {
  const chairMarkup = seat => {
   if (seat.key) {
    const label = `Open position · ${seat.table} · ${seat.chair} side · row ${seat.prongRow + 1}`;
-   return `<button class="seat open-position" data-open-position="${esc(seat.key)}" aria-label="${esc(label)}" title="${esc(label)}">+ Place</button>`;
+   return `<button class="seat open-position" data-side="${esc(seat.chair)}" data-open-position="${esc(seat.key)}" aria-label="${esc(label)}" title="${esc(label)}">+ Place</button>`;
   }
   const person = people.get(plan.assignments[seat.id]);
   return seatMarkup(seat, person, flagged.has(person?.id), owner, infoById.get(person?.id));
  };
+ const current = people.get(inspected);
+ const activeCount = plan.people.filter(person => !person.absent).length;
+ const reviewCount = comments.filter(note => !note.resolved).length;
+ const canManage = role === 'owner';
+ const toolsOpen = editingRoom || movingTopSeats || paint;
+ const tools = owner && toolsOpen ? `<div class="chair-toolbar">
+  <button id="layout">Table layout</button>
+  <button id="move-seats" aria-pressed="${movingTopSeats}">Move top-table chairs</button>
+  <label>Paint seats<select id="paint"><option value="">Off</option>${areaOptions(paint)}</select></label>
+  <button id="finish-layout">Done</button>
+  ${movingTopSeats ? '<p class="muted">Select two top-table chairs to swap their positions.</p>' : ''}
+ </div>` : '';
+ const directory = `<aside class="panel directory">
+  <div class="row-head"><h2>Guests · ${plan.people.length}</h2><button data-dismiss aria-label="Close guests">×</button></div>
+  ${owner ? '<div class="actions"><button id="add">Add guest</button><button id="import">Import CSV</button><button id="groups">Keep a group apart</button></div>' : ''}
+  <div id="guests">${plan.people.map(person => {
+   const info = infoById.get(person.id);
+   return `<button data-person="${esc(person.id)}" class="guest"
+    ${owner && !person.absent && !guestSeat(plan, person.id)?.locked && !plan.centreGuests?.includes(person.id) ? 'draggable="true"' : ''}>
+    <span class="flight-badge f${esc(person.flight)}">${esc(person.flight || '·')}</span>
+    ${guestName(person, info)}${person.absent ? '<small>Absent</small>' : guestSeat(plan,person.id) ? '' : '<small>Unseated</small>'}</button>`;
+  }).join('') || '<p>Add guests or import a roster.</p>'}</div>
+ </aside>`;
+ const nearby = current ? nearbySeats(room, current.id) : [];
+ const panel = current ? personPanel(current, nearby, people, owner) : guestsExpanded ? directory : '';
+ const search = `<div class="finder"><input type="search" id="search" placeholder="Find a guest…" aria-label="Search guests" autocomplete="off" value="${esc(guestFilter)}"><div id="matches" hidden></div></div>`;
  $('#app').innerHTML = `<header>
-  <a class="brand" href="./"><span class="unit-mark">${squadronNumber}</span><span>Mess dinner</span></a>
-  <div class="header-right"><span class="badge">${demo ? 'Demo' : owner ? 'Organiser' : 'NCO review'}</span>
-   <span id="timer"></span><button id="help">Guide</button><button id="logout">Sign out</button>
-  </div></header>
- <main class="studio">
+  <button id="home" class="brand"><i class="roundel"></i>${squadronNumber} Mess Dinner</button>
+  <nav><button id="directory">Guests</button><button id="review">Review${reviewCount ? ' · '+reviewCount : ''}</button></nav>
+  ${search}
+  <span class="badge">${demo ? 'Demo' : canManage ? 'Organiser' : 'NCO review'}</span><span id="timer"></span>
+  <details class="more-actions"><summary aria-label="More">More</summary><div class="more-menu">
+   <button id="flights">Flight mixing</button>
+   <button id="setup">Room setup</button>
+   <button id="private-layout">Layout only</button>
+   ${canManage ? `<button id="history">Saved versions</button>
+    <button id="finalise">${plan.finalised ? 'Reopen seating' : 'Finalise seating'}</button>
+    <button id="share">Manage access</button>` : ''}
+   <button id="help">Guide</button><button id="logout">Sign out</button>
+  </div></details>
+ </header>
+ <main class="studio ${colourFlights ? 'coloured' : ''}">
   <div class="title-row">
-   <div><h1>${esc(plan.title)}</h1><p class="muted">${Object.keys(plan.assignments).length} of ${plan.people.length} seated · ${plan.seats.length} chairs</p></div>
+   <h1>${esc(plan.title)}</h1>
+   ${plan.finalised ? '<strong class="final-status">Finalised</strong>' : ''}
    <div class="actions">
     ${owner ? `<button id="undo" ${undoHistory.length ? '' : 'disabled'}>Undo</button>
-     <button id="auto" class="primary">Auto place</button>` : ''}
-    <button id="private-layout">Layout only</button>
-    <details class="more-actions"><summary>More</summary><div class="more-menu">
+     <button id="edit-room" aria-pressed="${Boolean(toolsOpen)}">Edit layout</button>` : ''}
+    <details class="more-actions"><summary>Print</summary><div class="more-menu">
      <button id="print">Print seating plan</button>
-     ${owner ? '<button id="placards">Print name cards</button><button id="share">Manage access</button>' : ''}
+     ${canManage ? '<button id="placards">Print name cards</button>' : ''}
     </div></details>
+    ${owner ? '<button id="auto" class="primary">Auto place</button>' : ''}
    </div>
   </div>
-  <div class="status ${warnings.length ? 'attention' : 'good'}">
-   <strong>${warnings.length ? `${warnings.length} seating issue${warnings.length === 1 ? '' : 's'}` : 'Seating checks clear'}</strong>
-   ${owner ? '<span id="save-status" role="status"></span><button id="retry-save" hidden>Retry save</button>' : '<span></span>'}
-   <button id="warnings" ${warnings.length ? '' : 'hidden'}>View issues</button>${owner ? '<button id="recommend">Suggest a move</button>' : ''}
-  </div>
-  <div class="workspace">
-   <aside>
-    <details class="panel sidebar-panel" id="guest-panel" ${(guestsExpanded ?? !smallScreen.matches) ? 'open' : ''}>
-     <summary>Guests <span>${plan.people.length}</span></summary>
-     <input id="search" aria-label="Search guests" placeholder="Find a guest…" value="${esc(guestFilter)}">
-     ${owner ? '<div class="actions"><button id="add">Add guest</button><button id="import">Import CSV</button></div>' : ''}
-     <div id="guests">${plan.people.map(person => {
-      const info = infoById.get(person.id);
-      const flight = flightLabel(person.flight);
-      const label = [personLabel(person), flight, info].filter(Boolean).join(' · ');
-      return `<button data-person="${esc(person.id)}" class="guest" aria-label="${esc(label)}"
-       ${owner && !guestSeat(plan, person.id)?.locked && !plan.centreGuests?.includes(person.id) && !movingTopSeats ? 'draggable="true"' : ''}>
-       <span class="flight-badge ${flight ? `f${esc(person.flight)}` : ''}" title="${esc(flight || 'Unassigned flight')}" aria-hidden="true">${esc(flight ? person.flight : '·')}</span>
-       ${guestName(person, info)}</button>`;
-     }).join('') || '<p class="empty">Add guests or import a roster.</p>'}</div>
-    </details>
-    <details class="panel sidebar-panel" id="general-panel" ${issuesExpanded ? 'open' : ''}>
-     <summary>General issues <span id="general-note-count">${comments.filter(comment => !comment.person).length}</span></summary>
-     ${commentList(comments.filter(comment => !comment.person), 'No issues raised yet.')}
-     <form id="general"><textarea name="body" required maxlength="2000" placeholder="Add an issue…" aria-label="General issue"></textarea><button>Add note</button></form>
-    </details>
-   </aside>
+  <div class="workspace ${panel ? 'with-panel' : ''}">
    <section class="map-panel" aria-label="Seating plan">
-    <div class="map-toolbar">
-     <h2>Seating plan</h2>
-     <div class="actions"><button id="view-mode">${showRoom ? 'Table view' : 'Room map'}</button>
-      ${owner ? '<button id="layout">Table layout</button>' : ''}
-     </div>
-    </div>
-    ${owner ? `<div class="chair-toolbar">
-     <button id="move-seats" aria-pressed="${movingTopSeats}">Move top-table chairs</button>
-     <label>Paint seats<select id="paint"><option value="">Off</option>${areaOptions(paint)}</select></label>
-     ${movingTopSeats ? '<p class="muted">Select two top-table chairs to swap their positions.</p>' :
-      selected ? `<p class="muted">Choose a chair or an open position for ${esc(personLabel(people.get(selected)))}. <button id="cancel-placement">Cancel</button></p>` : ''}
-    </div>` : ''}
+    ${tools}
+    ${selected ? `<div class="chair-toolbar">Choose a chair or search for someone to swap with ${esc(personLabel(people.get(selected)))}. <button id="cancel-placement">Cancel</button></div>` : ''}
+    <div class="orientation"><span>← Staff entrance</span>⚑ Battle flag
+     <button id="view-mode">${showRoom ? 'Table view' : 'Room map'}</button></div>
     ${showRoom ? roomMarkup(room, chairMarkup, positions) : tableMarkup(room, chairMarkup, positions)}
+    <div class="entrance">↓ Main entrance</div>
+    <div class="status ${warnings.length ? 'attention' : 'good'}">
+     <strong>${Object.keys(plan.assignments).length} of ${activeCount} seated</strong>
+     ${canManage ? '<span id="save-status" role="status"></span><button id="retry-save" hidden>Retry save</button>' : ''}
+     <button id="warnings" ${warnings.length ? '' : 'hidden'}>${warnings.length} issues</button>
+     ${owner ? '<button id="recommend">Suggest a move</button>' : ''}
+     <button id="mix-summary" aria-label="Flight mixing overview">${['1','2','3','4'].map(f => `<span class="flight-badge f${f}">${f}</span>`).join('')}</button>
+     <button id="colour">${colourFlights ? 'Hide' : 'Show'} flights</button>
+    </div>
    </section>
+   ${panel}
   </div>
  </main><dialog id="dialog"></dialog>`;
-
+ for (const {seat, kind} of nearby) {
+  document.getElementById('seat-'+seat.id)?.classList.add(kind);
+ }
+ if (current) document.getElementById('seat-'+guestSeat(plan,current.id)?.id)?.classList.add('focused');
+ document.querySelectorAll('.more-menu button').forEach(button => button.addEventListener('click', () => {
+  button.closest('details').open = false;
+ }));
+ $('#home').onclick = () => { inspected = ''; guestsExpanded = false; selected = ''; render(); };
+ $('#directory').onclick = () => { inspected = ''; guestsExpanded = !guestsExpanded; render(); };
+ $('#review').onclick = () => reviewCentre();
+ $('#setup').onclick = roomSetup;
+ $('#colour').onclick = () => { colourFlights = !colourFlights; render(); };
+ $('#flights').onclick = flightOverview;
+ $('#mix-summary').onclick = flightOverview;
+ if (canManage) {
+  $('#retry-save').onclick = save;
+  updateSaveStatus();
+  $('#share').onclick = share;
+  $('#history').onclick = versions;
+  $('#finalise').onclick = toggleFinal;
+  $('#placards').onclick = () => cardOptions();
+ }
+ if (current) bindPanel(current, owner);
+ if ($('[data-dismiss]')) $('[data-dismiss]').onclick = () => { inspected = ''; guestsExpanded = false; render(); };
  const interactiveRoom = $('.room-map');
  if (interactiveRoom) {
   positionRoom(interactiveRoom);
@@ -372,8 +423,6 @@ function render() {
   render();
   $('#table-picker').focus();
  };
- $('#guest-panel').ontoggle = event => { guestsExpanded = event.target.open; };
- $('#general-panel').ontoggle = event => { issuesExpanded = event.target.open; };
  $('#logout').onclick = signOut;
  $('#help').onclick = guide;
  $('#print').onclick = () => printView(false);
@@ -381,18 +430,33 @@ function render() {
  $('#warnings').onclick = () => dialog('Seating checks', `<ul>${warnings.map(warning =>
   `<li>${esc(warning.text)}</li>`).join('') || '<li>All guests are seated and the rules are satisfied.</li>'}</ul>`);
  $('#search').oninput = filterGuests;
+ $('#search').onkeydown = event => {
+  if (event.key === 'Enter') $('#matches button')?.click();
+  if (event.key === 'Escape') $('#matches').hidden = true;
+ };
  if (guestFilter) filterGuests();
  if (owner) {
   $('#undo').onclick = undo;
-  $('#retry-save').onclick = save;
-  updateSaveStatus();
   $('#auto').onclick = autoPlace;
-  $('#share').onclick = share;
-  $('#placards').onclick = () => printView(true);
-  $('#add').onclick = () => details();
-  $('#import').onclick = importCSV;
-  $('#layout').onclick = editLayout;
+  $('#edit-room').onclick = () => {
+   editingRoom = !toolsOpen;
+   paint = '';
+   selected = '';
+   firstTopSeat = '';
+   movingTopSeats = false;
+   render();
+  };
+  if ($('#add')) {
+   $('#add').onclick = () => details();
+   $('#import').onclick = importCSV;
+   $('#groups').onclick = () => editGroups();
+  }
   $('#recommend').onclick = suggest;
+  if ($('#cancel-placement')) $('#cancel-placement').onclick = () => { selected = ''; render(); };
+ }
+ if (owner && toolsOpen) {
+  $('#layout').onclick = editLayout;
+  $('#finish-layout').onclick = () => $('#edit-room').click();
   $('#paint').onchange = event => {
    paint = event.target.value;
    if (!paint) return;
@@ -413,13 +477,9 @@ function render() {
    render();
    $('#move-seats').focus();
   };
-  if ($('#cancel-placement')) $('#cancel-placement').onclick = () => {
-   selected = '';
-   render();
-  };
  }
  document.querySelectorAll('[data-person]').forEach(element => {
-  element.onclick = () => details(element.dataset.person);
+  element.onclick = () => inspectGuest(element.dataset.person);
   element.ondragstart = event => event.dataTransfer.setData('text/plain', element.dataset.person);
  });
  document.querySelectorAll('[data-seat]').forEach(element => {
@@ -431,7 +491,7 @@ function render() {
     const seats = plan.seats.map(place => place.id === seat.id ? {...place, zone:paint} : place);
     update({...plan, seats});
    } else if (owner && selected && selected !== person) placeGuest(selected, seat.id);
-   else if (person) details(person);
+   else if (person) inspectGuest(person);
    else if (owner) emptyChair(seat);
   };
   if (owner && !movingTopSeats) {
@@ -450,17 +510,12 @@ function render() {
    try {
     const next = moveToOpenPosition(plan, selected, position);
     if (next === plan) return toast('This guest or position is unavailable.');
-    selected = '';
-    update(next);
+    confirmMove(next, selected);
    } catch (error) {
     toast(error.message);
    }
   };
  });
- $('#general').onsubmit = event => {
-  event.preventDefault();
-  addNote(null, new FormData(event.target).get('body'));
- };
  tick();
 }
 
@@ -487,11 +542,134 @@ async function signOut() {
  }
 }
 
+const roomNames = {'Top table':'Top table', 'Prong 1':'Left prong', 'Prong 2':'Centre prong', 'Prong 3':'Right prong'};
+function locationLabel(seat) {
+ if (!seat) return 'Unseated';
+ if (seat.side === 'top') return `Top table · Chair ${seat.index + 1}`;
+ if (seat.side === 'end') return roomNames[seat.table] + ' · Tip';
+ return `${roomNames[seat.table]} · ${seat.chair} side · Row ${seat.prongRow + 1} from flag`;
+}
+
+function nearbySeats(room, person) {
+ const origin = guestSeat(room, person);
+ if (!origin) return [];
+ const nearby = [];
+ for (const seat of room.seats) {
+  if (seat.id === origin.id) continue;
+  if (acrossAisle(origin,seat)) nearby.push({seat,kind:'aisle',label:'Across aisle'});
+  else if (neighbours(origin,seat,false)) {
+   const direction = seat.side === 'top' ? (seat.x < origin.x ? 'Left' : 'Right') :
+    origin.side === 'end' ? seat.chair + ' side' : seat.y < origin.y ? 'towards flag' : 'towards door';
+   nearby.push({seat,kind:'beside',label:'Beside · '+direction});
+  } else if (neighbours(origin,seat)) nearby.push({seat,kind:'opposite',label:'Opposite'});
+  else if (seat.unit === origin.unit) nearby.push({seat,kind:'same-unit',label:'Same table'});
+ }
+ return nearby;
+}
+
+function nearbyRows(origin, people) {
+ if (!smallScreen.matches || !Number.isInteger(origin?.prongRow)) return '';
+ const seats = plan.seats.filter(seat => seat.table === origin.table && Math.abs(seat.prongRow - origin.prongRow) <= 1);
+ const rows = [...new Set(seats.map(seat => seat.prongRow))].sort((a,b) => a-b);
+ const chair = seat => {
+  if (!seat) return '<span></span>';
+  const guest = people.get(plan.assignments[seat.id]);
+  return `<button ${seat === origin ? 'aria-current="true"' : ''} ${guest ? `data-person="${esc(guest.id)}"` : 'disabled'}>
+    ${guest ? esc(personLabel(guest)) : 'Empty'}</button>`;
+ };
+ const tip = seats.find(seat => seat.side === 'end');
+ return `<div class="nearby-rows" aria-label="Rows from the battle flag">
+  ${rows.map(row => {
+   const side = name => seats.find(seat => seat.prongRow === row && seat.chair === name);
+   return chair(side('left')) + `<span>${row+1}</span>` + chair(side('right'));
+  }).join('')}
+  ${tip ? `<div>Tip ${chair(tip)}</div>` : ''}
+ </div>`;
+}
+
+function personPanel(person, nearby, people, owner) {
+ const seat = guestSeat(plan,person.id);
+ const fixed = plan.centreGuests?.includes(person.id);
+ const links = items => items.map(({seat,kind,label}) => {
+  const guest = people.get(plan.assignments[seat.id]);
+  return `<button class="near-row ${kind}" ${guest ? `data-person="${esc(guest.id)}"` : 'disabled'}>
+   <span>${esc(label)}</span>${guest ? esc(personLabel(guest)) : 'Empty'}</button>`;
+ }).join('');
+ const rows = nearbyRows(seat,people);
+ const rest = nearby.filter(item => item.kind === 'same-unit');
+ return `<aside class="panel person-panel">
+  <div class="row-head"><h2>${esc(personLabel(person))}</h2><button data-dismiss aria-label="Close guest">×</button></div>
+  <p class="muted">${esc(flightLabel(person.flight) || 'Guest')} · ${person.absent ? 'Absent' : esc(locationLabel(seat))}</p>
+  ${person.area === 'service' || person.specialService || person.allergy?.trim() ? '<p class="service-marker">Special service</p>' : ''}
+  ${seat ? `<h3>Nearby</h3>${rows}${links(nearby.filter(item => rows ? item.kind === 'aisle' : item.kind !== 'same-unit'))}
+   ${rest.length ? `<details><summary>Whole table</summary>${links(rest)}</details>` : ''}` : ''}
+  <div class="panel-actions">
+   ${owner && !person.absent && !fixed && !seat?.locked ? '<button class="primary" id="start-move">Move or swap</button>' : ''}
+   <button id="edit-person">${owner ? 'Edit guest & notes' : 'Guest & notes'}</button>
+   ${owner && seat && !fixed ? `<button id="lock-guest">${seat.locked ? 'Unlock' : 'Lock'} seat</button>` : ''}
+   ${owner && !fixed && !seat?.locked ? `<button id="attendance">${person.absent ? 'Mark attending' : 'Mark absent'}</button>` : ''}
+   ${role === 'owner' ? '<button id="reprint">Reprint card</button>' : ''}
+  </div>
+  <h3>Review notes</h3>${commentList(comments.filter(note => note.person === person.id),'No review notes yet.')}
+  <button id="note-guest">Add note</button>
+ </aside>`;
+}
+
+function inspectGuest(id) {
+ $('#search').value = '';
+ $('#matches').hidden = true;
+ const seat = guestSeat(plan,id);
+ if (selected && selected !== id && seat) return placeGuest(selected,seat.id);
+ inspected = id;
+ guestsExpanded = false;
+ if (seat) focusTable = seat.table;
+ render();
+ const target = document.getElementById('seat-'+seat?.id);
+ if (smallScreen.matches && $('.person-panel')) $('.person-panel').scrollIntoView({block:'start'});
+ else target?.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+
+function startMove(id) {
+ selected = id;
+ inspected = '';
+ guestsExpanded = false;
+ movingTopSeats = false;
+ firstTopSeat = '';
+ paint = '';
+ render();
+ $('.chair-toolbar')?.scrollIntoView({block:'nearest'});
+}
+
+function bindPanel(person,owner) {
+ $('#edit-person').onclick = () => details(person.id);
+ $('#note-guest').onclick = () => {
+  details(person.id);
+  $('#personNote textarea').focus();
+ };
+ if ($('#reprint')) $('#reprint').onclick = () => cardOptions(person.id);
+ if (!owner) return;
+ if ($('#start-move')) $('#start-move').onclick = () => startMove(person.id);
+ if ($('#lock-guest')) $('#lock-guest').onclick = () => {
+  const seat = guestSeat(plan,person.id);
+  update({...plan,seats:plan.seats.map(place => place === seat ? {...place, locked:!place.locked} : place)});
+ };
+ if ($('#attendance')) $('#attendance').onclick = () => {
+  const next = person.absent ? {...plan} : move(plan,person.id,null);
+  next.people = plan.people.map(p => p.id === person.id ? {...p, absent:!person.absent} : p);
+  update(next);
+ };
+}
+
 function filterGuests() {
  const query = rosterNameKey($('#search').value);
- document.querySelectorAll('.guest').forEach(guest => {
-  guest.hidden = !rosterNameKey(guest.textContent).includes(query);
- });
+ const matches = $('#matches');
+ const guests = plan.people.filter(person => query.split(' ').every(word => rosterNameKey(personLabel(person)).includes(word)));
+ matches.hidden = !query;
+ matches.innerHTML = guests.slice(0,10).map(person => `<button data-result="${esc(person.id)}">${esc(personLabel(person))}
+  <small>${person.absent ? 'Absent' : esc(locationLabel(guestSeat(plan,person.id)))}</small></button>`).join('') || '<p>No matching guests</p>';
+ matches.querySelectorAll('button').forEach(button => button.onclick = () => inspectGuest(button.dataset.result));
+ const ids = new Set(guests.map(person => person.id));
+ document.querySelectorAll('.guest').forEach(guest => guest.hidden = !ids.has(guest.dataset.person));
 }
 
 function emptyChair(seat) {
@@ -518,8 +696,29 @@ function placeGuest(person, seatId) {
   if (plan.centreGuests?.includes(person) || reservedCentreSeat(plan, seatId)) return toast('Change the centre pair in Table layout first.');
   return toast('Unlock the chair before moving its guest.');
  }
- selected = '';
- update(next);
+ confirmMove(next,person);
+}
+
+function confirmMove(next,id) {
+ const key = issue => JSON.stringify([issue.person,issue.other].sort());
+ const before = new Set(issues(plan).filter(issue => issue.type === 'separation').map(key));
+ const conflicts = issues(next).filter(issue => issue.type === 'separation' && !before.has(key(issue)));
+ const apply = () => {
+  selected = '';
+  inspected = id;
+  focusTable = guestSeat(next,id)?.table || focusTable;
+  update(next);
+  if (smallScreen.matches) $('.person-panel')?.scrollIntoView({block:'start'});
+ };
+ if (!conflicts.length) return apply();
+ const changes = changedPlaces(next);
+ dialog('Check this move', `<ul>${changes.join('')}</ul><div class="notice"><h3>Separation conflict</h3>
+  ${conflicts.map(issue => `<p>${esc(issue.text)}</p>`).join('')}</div>
+  <div class="actions"><button id="different" class="primary">Choose another seat</button>
+   <button id="override">Move anyway</button><button id="cancel-swap">Cancel</button></div>`);
+ $('#different').onclick = () => startMove(id);
+ $('#override').onclick = apply;
+ $('#cancel-swap').onclick = () => { selected = ''; render(); };
 }
 
 function selectTopSeat(seat) {
@@ -531,8 +730,10 @@ function selectTopSeat(seat) {
   render();
  } else {
   const next = swapTopSeats(plan, firstTopSeat, seat.id);
+  const guest = plan.assignments[firstTopSeat] || plan.assignments[seat.id];
   firstTopSeat = '';
-  update(next);
+  if (guest) confirmMove(next,guest);
+  else update(next);
  }
  document.getElementById(`seat-${seat.id}`)?.focus({preventScroll:true});
 }
@@ -546,7 +747,7 @@ function commentList(notes, emptyText) {
  return `<div class="comment-list" data-empty-text="${esc(emptyText)}">
   ${notes.map(note => `<article class="comment"><strong>${esc(note.author)}</strong>
    <small>${esc(new Date(note.created).toLocaleString('en-GB'))}</small>
-   <p>${esc(note.body)}</p>
+   <p>${esc(note.body)}</p>${note.resolved ? '<small>Resolved</small>' : ''}
    ${role === 'owner' && note.id ? `<button type="button" data-delete-note="${esc(note.id)}">Delete note</button>` : ''}</article>`).join('')
    || `<p class="muted">${esc(emptyText)}</p>`}
  </div>`;
@@ -566,7 +767,11 @@ async function deleteNote(button) {
    button.closest('.comment').remove();
    if (!list.querySelector('.comment')) list.innerHTML = `<p class="muted">${esc(list.dataset.emptyText)}</p>`;
   }
-  $('#general-note-count').textContent = comments.filter(comment => !comment.person).length;
+  if ($('#review-filter')) {
+   const filter = $('#review-filter').value;
+   render();
+   return reviewCentre(filter);
+  }
   const modal = $('#dialog');
   if (modal.open && !modal.dataset.notesChanged) {
    modal.dataset.notesChanged = 'true';
@@ -582,14 +787,14 @@ async function deleteNote(button) {
 
 function dialog(title,body){const modal=$('#dialog');modal.innerHTML=`<div class="dialog-head"><h2>${esc(title)}</h2><button id="close" aria-label="Close">×</button></div>${body}`;$('#close').onclick=()=>modal.close();if(!modal.open)modal.showModal();else modal.scrollTop=0;}
 function details(id) {
- const owner = role === 'owner';
+ const owner = role === 'owner' && !plan.finalised;
  const person = plan.people.find(guest => guest.id === id)
   || {id:crypto.randomUUID(), name:'', rank:'Cdt', flight:'', area:'main', allergy:'', note:'', avoid:[]};
  const seat = id ? guestSeat(plan, id) : undefined;
  const fixedCentre = plan.centreGuests?.includes(id);
  const separation = new Set(person.avoid || []);
  const zone = zoneLabels[seat?.zone];
- const seatInfo = seat ? `<p class="muted">${esc(seat.table)} · ${esc(seat.id)} · ${esc(zone)}</p>` : '';
+ const seatInfo = seat ? `<p class="muted">${esc(seat.table)} · ${esc(seat.id)} · ${esc(role === 'reviewer' && seat.zone === 'service' ? 'Special service' : zone)}</p>` : '';
  dialog(id ? personLabel(person) : 'Add guest', `${seatInfo}${owner ? `<form id="personForm">
   <label>Name<input name="name" required maxlength="120" value="${esc(person.name)}"></label>
   <div class="form-row">
@@ -608,11 +813,11 @@ function details(id) {
   </fieldset>
   ${seat ? `<label><input type="checkbox" name="seatLocked" ${seat.locked ? 'checked' : ''}> Lock to seat ${esc(seat.id)}</label>` : ''}
   <button class="primary">Save guest</button>
-  ${id && !seat?.locked && !fixedCentre ? `<button type="button" id="choose">Move guest</button>
+  ${id && !seat?.locked && !fixedCentre && !person.absent ? `<button type="button" id="choose">Move guest</button>
    ${seat ? '<button type="button" id="unseat">Unseat</button>' : ''}
    <button type="button" id="delete">Remove guest</button>` : ''}
- </form>` : `<p>${esc(zoneLabels[person.area])} seating · ${esc(person.flight ? person.flight + ' Flight' : 'HQ / guest')}</p>
- <p>Dietary: ${esc(person.allergy || 'None recorded')}</p><p>${esc(person.note)}</p>`}
+ </form>` : `<p>${esc(role === 'reviewer' && person.area === 'service' ? 'Special service' : zoneLabels[person.area])} seating · ${esc(person.flight ? person.flight + ' Flight' : 'HQ / guest')}</p>
+ ${role === 'owner' ? `<p>Dietary details · ${esc(person.allergy || 'None recorded')}</p><p>${esc(person.note)}</p>` : ''}`}
  <h3>Review notes</h3>
  ${commentList(comments.filter(comment => comment.person === person.id), 'No review notes yet.')}
  ${id ? '<form id="personNote"><textarea name="body" required maxlength="2000" placeholder="Add your observation…" aria-label="Guest note"></textarea><button>Add note</button></form>' : ''}`);
@@ -636,14 +841,7 @@ function details(id) {
    if (locked && selected === id) selected = '';
    update(next);
   };
-  if ($('#choose')) $('#choose').onclick = () => {
-   selected = id;
-   movingTopSeats = false;
-   firstTopSeat = '';
-   paint = '';
-   render();
-   $('.chair-toolbar')?.scrollIntoView({block:'nearest'});
-  };
+  if ($('#choose')) $('#choose').onclick = () => startMove(id);
   if ($('#unseat')) $('#unseat').onclick = () => placeGuest(id, null);
   if ($('#delete')) $('#delete').onclick = () => {
    if (!confirm(`Remove ${person.name}?`)) return;
@@ -651,6 +849,7 @@ function details(id) {
    if (next === plan) return toast('Unlock the seat before removing its guest.');
    next.people = next.people.filter(guest => guest.id !== id).map(guest => ({...guest,
     avoid:(guest.avoid || []).filter(other => other !== id)}));
+   next.separationGroups = (plan.separationGroups || []).map(group => group.filter(member => member !== id)).filter(group => group.length > 1);
    if (selected === id) selected = '';
    update(next);
   };
@@ -708,7 +907,7 @@ async function addNote(person, body) {
  if (demo) {
   comments.push({id:crypto.randomUUID(), person, body, author:'Demo organiser', created:new Date().toISOString()});
   render();
-  return;
+  return true;
  }
  const epoch = sessionEpoch;
  try {
@@ -718,13 +917,14 @@ async function addNote(person, body) {
   comments = data.comments || [];
   render();
   toast('Note added.');
+  return true;
  } catch (error) {
   if (epoch === sessionEpoch) toast(error.message);
  }
 }
 
 function canonicalPlan(document) {
- return JSON.stringify(document, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+ return JSON.stringify({finalised:false,...document}, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
 }
 
@@ -777,7 +977,7 @@ function save() {
 
 function editLayout() {
  const centreOptions = selectedId => '<option value="">No fixed guest</option>' +
-  plan.people.filter(person => person.area === 'top').map(person =>
+  plan.people.filter(person => person.area === 'top' && !person.absent).map(person =>
    `<option value="${esc(person.id)}" ${selectedId === person.id ? 'selected' : ''}>${esc(personLabel(person))}</option>`).join('');
  dialog('Table layout', `<form id="layoutForm">
   <label>Dinner title<input name="title" required maxlength="120" value="${esc(plan.title)}"></label>
@@ -905,52 +1105,285 @@ function previewNewGuests(preview, text) {
   <button id="confirmImport" class="primary">Add these guests</button>`;
  $('#confirmImport').onclick = () => update({...plan, people:[...plan.people, ...people]});
 }
+let demoVersions = [];
+
+async function versions() {
+ const epoch = sessionEpoch;
+ try {
+  const history = demo ? demoVersions : (await rpc('versions')).versions;
+  if (epoch !== sessionEpoch) return;
+  dialog('Saved versions', `
+   <form id="checkpoint"><label>Version name<input name="label" required maxlength="80" placeholder="Before the NCO review"></label>
+    <button class="primary">Save version</button></form>
+   <p class="muted">${demo ? 'Demo versions last until sign-out.' : 'Named versions and the last 30 automatic saves are available across devices.'}
+    Restoring replaces the seating plan and roster. Review comments stay with the dinner.</p>
+   ${plan.finalised ? '<p>Reopen seating to restore a version.</p>' : ''}
+   ${history.map(item => `<article class="version-row">
+    <div><strong>${esc(item.label || 'Autosave')}</strong>
+    <small>${esc(new Date(item.created).toLocaleString('en-GB'))} · ${item.guests} guests · ${item.chairs} chairs</small></div>
+    <button data-version="${esc(item.id)}">Preview</button></article>`).join('') || '<p>No versions yet.</p>'}
+   <p id="version-error" role="alert"></p>`);
+  $('#checkpoint').onsubmit = async event => {
+   event.preventDefault();
+   const label = new FormData(event.target).get('label').trim();
+   if (!label) return;
+   const button = event.target.querySelector('button');
+   button.disabled = true;
+   try {
+    if (demo) demoVersions.unshift({id:crypto.randomUUID(),label,created:new Date(),plan,guests:plan.people.length,chairs:plan.seats.length});
+    else {
+     if (!await save() || dirty || epoch !== sessionEpoch) throw Error('Save the current changes first.');
+     await rpc('checkpoint',{version,label});
+    }
+    if (epoch === sessionEpoch) await versions();
+   } catch (error) {
+    if ($('#version-error')) $('#version-error').textContent = error.message;
+   } finally { button.disabled = false; }
+  };
+  document.querySelectorAll('[data-version]').forEach(button => button.onclick = async () => {
+   const id = button.dataset.version;
+   try {
+    const data = demo ? history.find(item => item.id === id) : await rpc('snapshot',{id});
+    if (epoch !== sessionEpoch) return;
+    const candidate = loadRoom({...data.plan,finalised:false});
+    dialog('Preview version', `<p>${esc(candidate.title)} · ${candidate.people.length} guests · ${candidate.seats.length} chairs</p>
+     <div class="proposal-map">${layoutGraphic(candidate,true)}</div>
+     <div class="actions"><button id="versions-back">Back</button>
+      <button class="primary" id="restore" ${plan.finalised ? 'disabled' : ''}>Restore this version</button></div>`);
+    $('#versions-back').onclick = versions;
+    $('#restore').onclick = async event => {
+     if (!confirm('Replace the current roster and seating with this version?')) return;
+     event.currentTarget.disabled = true;
+     if (!await save() || epoch !== sessionEpoch || dirty) {
+      if (epoch === sessionEpoch) { render(); toast('Save your changes before restoring.'); }
+      return;
+     }
+     inspected = selected = '';
+     update(candidate);
+     await save();
+    };
+   } catch (error) {
+    if ($('#version-error')) $('#version-error').textContent = error.message;
+   }
+  });
+ } catch (error) { toast(error.message); }
+}
+
+function toggleFinal() {
+ const finalised = !plan.finalised;
+ const epoch = sessionEpoch;
+ const warnings = issues(plan);
+ dialog(finalised ? 'Finalise seating' : 'Reopen seating', `
+  <p>${finalised ? 'Lock seating and the guest list across devices. You can still print, review comments and reopen the plan.' :
+   'Allow the organiser to edit the seating and guest list again.'}</p>
+  ${finalised ? `<p>${Object.keys(plan.assignments).length} of ${plan.people.filter(p => !p.absent).length} attending guests seated · ${comments.filter(note => !note.resolved).length} outstanding review notes</p>` : ''}
+  ${finalised && warnings.length ? `<p class="notice">${warnings.length} seating issues remain.</p>` : ''}
+  <button id="confirm-final" class="primary">${finalised ? 'Confirm final seating' : 'Reopen for editing'}</button>
+  <p role="alert" id="final-error"></p>`);
+ $('#confirm-final').onclick = async event => {
+  const modal = $('#dialog');
+  modal.oncancel = event => event.preventDefault();
+  $('#close').disabled = true;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+   if (!demo) {
+    if (!await save() || dirty || epoch !== sessionEpoch) throw Error('Save your changes before continuing.');
+    const data = await rpc('finalise',{version,finalised});
+    if (epoch !== sessionEpoch) return;
+    version = data.version;
+   }
+   plan = {...plan,finalised};
+   resetPersistence();
+   render();
+  } catch (error) {
+   modal.oncancel = null;
+   if ($('#close')) $('#close').disabled = false;
+   if ($('#final-error')) $('#final-error').textContent = error.message;
+   button.disabled = false;
+  }
+ };
+}
+
+function reviewCentre(filter = 'open') {
+ const people = new Map(plan.people.map(person => [person.id,person]));
+ const notes = comments.filter(note => filter === 'all' || Boolean(note.resolved) === (filter === 'resolved'));
+ dialog('Review', `<label>Show notes<select id="review-filter"><option value="open">Outstanding</option>
+  <option value="resolved">Resolved</option><option value="all">All notes</option></select></label>
+  <form id="general"><textarea name="body" required maxlength="2000" placeholder="Add a general issue…" aria-label="General issue"></textarea><button>Add note</button></form>
+  ${notes.map(note => {
+   const person = people.get(note.person);
+   return `<div class="review-item">
+    ${person ? `<button data-review-person="${esc(person.id)}">${esc(personLabel(person))}</button>` :
+     `<strong>${note.person ? 'Former guest' : 'General issue'}</strong>`}
+    ${commentList([note],'')}
+    ${role === 'owner' ? `<button data-resolve="${esc(note.id)}">${note.resolved ? 'Reopen' : 'Mark resolved'}</button>` : ''}
+   </div>`;
+  }).join('') || '<p>No matching notes.</p>'}
+  <p id="review-error" role="alert"></p>`);
+ $('#review-filter').value = filter;
+ $('#review-filter').onchange = event => reviewCentre(event.target.value);
+ $('#general').onsubmit = async event => {
+  event.preventDefault();
+  if (await addNote(null, new FormData(event.target).get('body'))) reviewCentre();
+ };
+ document.querySelectorAll('[data-review-person]').forEach(button => button.onclick = () => {
+  selected = '';
+  inspectGuest(button.dataset.reviewPerson);
+ });
+ document.querySelectorAll('[data-resolve]').forEach(button => button.onclick = async () => {
+  const note = comments.find(item => item.id === button.dataset.resolve);
+  const resolved = !note.resolved;
+  const epoch = sessionEpoch;
+  button.disabled = true;
+  try {
+   if (!demo) await rpc('resolve_note',{id:note.id,resolved});
+   if (epoch !== sessionEpoch) return;
+   note.resolved = resolved;
+   render();
+   reviewCentre(filter);
+  } catch (error) {
+   if ($('#review-error')) $('#review-error').textContent = error.message;
+   button.disabled = false;
+  }
+ });
+}
+
+function editGroups(index = -1) {
+ const groups = plan.separationGroups || [];
+ const members = new Set(groups[index] || []);
+ const people = new Map(plan.people.map(person => [person.id,person]));
+ const others = groups.filter((_,i) => i !== index);
+ dialog('Keep a group apart', `
+  <p>Each member should sit separately from everyone else in the group. Checks include the same physical table, neighbours and the closest seat across the aisle.</p>
+  <div id="group-selected" class="guest-picker-selected"></div>
+  <label>Find a guest<input type="search" id="group-search" autocomplete="off"></label>
+  <div id="group-results" class="guest-picker-results"></div>
+  <p id="pair-count"></p><div id="pair-issues"></div>
+  <div class="actions"><button class="primary" id="save-group">Save group rule</button>
+  ${index >= 0 ? '<button id="remove-group">Remove group</button><button id="new-group">New group</button>' : ''}</div>
+  ${groups.length ? '<h3>Saved groups</h3>' : ''}
+  ${groups.map((group,i) => `<button class="group-link" data-group="${i}">${group.map(id => esc(people.get(id)?.name)).join(' · ')}</button>`).join('')}`);
+ bindGuestPicker('group',plan.people,members,{updateCount(count) {
+  $('#save-group').disabled = count < 2;
+  $('#pair-count').textContent = `${count} guests · ${count * (count-1)/2} pairs checked`;
+  $('#pair-issues').innerHTML = issues({...plan,separationGroups:[[...members]]})
+   .filter(issue => issue.type === 'separation' && members.has(issue.person) && members.has(issue.other))
+   .map(issue => `<p class="notice">${esc(issue.text)}</p>`).join('');
+ }});
+ $('#save-group').onclick = () => update({...plan,separationGroups:[...others,[...members]]});
+ if (index >= 0) {
+  $('#remove-group').onclick = () => update({...plan,separationGroups:others});
+  $('#new-group').onclick = () => editGroups();
+ }
+ document.querySelectorAll('[data-group]').forEach(button => button.onclick = () => editGroups(Number(button.dataset.group)));
+}
+
+function flightOverview() {
+ const people = new Map(plan.people.map(person => [person.id,person]));
+ const flights = ['1','2','3','4'];
+ const pairs = [];
+ plan.seats.forEach((seat,i) => {
+  const guest = people.get(plan.assignments[seat.id]);
+  if (!flights.includes(guest?.flight)) return;
+  for (const other of plan.seats.slice(i+1)) {
+   const neighbour = people.get(plan.assignments[other.id]);
+   if (neighbour?.flight === guest.flight && neighbours(seat,other)) pairs.push([guest,neighbour]);
+  }
+ });
+ dialog('Flight mixing', `<p>Seated cadets by flight. HQ and unassigned guests are excluded.</p>
+  <table class="mix"><thead><tr><th>Area</th>${flights.map(f => `<th><span class="flight-badge f${f}">${f}</span></th>`).join('')}</tr></thead>
+  <tbody>${Object.entries(roomNames).map(([key,name]) => `<tr><th>${name}</th>${flights.map(flight =>
+   `<td>${plan.seats.filter(seat => seat.table === key && people.get(plan.assignments[seat.id])?.flight === flight).length}</td>`).join('')}</tr>`).join('')}</tbody></table>
+  <h3>Same flight beside or opposite · ${pairs.length}</h3>
+  ${pairs.sort(([a],[b]) => Number(b.flight)-Number(a.flight)).map(([a,b]) =>
+   `<button class="group-link" data-pair="${esc(a.id)}"><span class="flight-badge f${a.flight}">${a.flight}</span> ${esc(a.name)} · ${esc(b.name)}</button>`).join('')}`);
+ document.querySelectorAll('[data-pair]').forEach(button => button.onclick = () => { selected = ''; inspectGuest(button.dataset.pair); });
+}
+
+function roomSetup() {
+ const room = joinedRoom(plan);
+ dialog('Room setup', `<p>${furnitureCounts(room.tables)} · ${room.seats.length} chairs</p>
+  <p>Face the battle flag from the main entrance. The staff entrance is on the left.</p>
+  ${Object.entries(roomNames).map(([key,name]) => {
+   const tables = room.tables.filter(table => table.group === key);
+   const seats = room.seats.filter(seat => seat.table === key);
+   if (!tables.length) return '';
+   const id = 'setup-' + key + '-' + JSON.stringify([tables.map(t => t.type),seats.map(s => [s.x,s.y])]);
+   return `<label class="setup-row"><input type="checkbox" data-setup="${esc(id)}" ${sessionStorage.getItem(id) ? 'checked' : ''}> ${name} · ${furnitureCounts(tables)} · ${seats.length} chairs</label>`;
+  }).join('')}
+  <p class="muted">Ticks last for this tab. A layout change resets the affected area.</p>
+  <button id="setup-layout">View layout without names</button>`);
+ document.querySelectorAll('[data-setup]').forEach(input => input.onchange = () => {
+  if (input.checked) sessionStorage.setItem(input.dataset.setup,'1');
+  else sessionStorage.removeItem(input.dataset.setup);
+ });
+ $('#setup-layout').onclick = () => { $('#dialog').close(); openRoomPreview(); };
+}
+
 function autoPlace() {
- if (!plan.people.length) return toast('Add guests first.');
- const eligible = plan.people.filter(person => !plan.centreGuests?.includes(person.id));
+ if (!plan.people.some(person => !person.absent)) return toast('Add attending guests first.');
+ const eligible = plan.people.filter(person => !person.absent && !plan.centreGuests?.includes(person.id));
  const selectedGuests = new Set(eligible.filter(person => person.area === 'service').map(person => person.id));
  chooseAllergyGuests(eligible, selectedGuests);
 }
 
-function chooseAllergyGuests(eligible, selectedGuests) {
+function chooseAllergyGuests(eligible, selectedGuests, mode = 'minimal') {
  dialog('Auto place · Allergy seating', `
   <form id="allergy-form">
+   <label>Placement style<select id="placement-style">
+    <option value="minimal">Minimal changes · keep seats where possible</option>
+    <option value="compact">Improve layout · compact the room</option>
+    <option value="shuffle">Full reshuffle · keep locked seats</option>
+   </select></label>
    <p>Select the guests who need allergy seating in the prongs. You can preview with any number selected, or leave the selection empty.</p>
    <p id="allergy-count" role="status"></p>
+   <div id="dietary-check"></div>
    <div id="allergy-selected" class="guest-picker-selected"></div>
    <label>Find a guest<input id="allergy-search" type="search" autocomplete="off" placeholder="Type a name"></label>
    <div id="allergy-results" class="guest-picker-results"></div>
    <p id="allergy-error" role="alert"></p>
    <button class="primary">Preview placement</button>
   </form>`);
+ $('#placement-style').value = mode;
  bindGuestPicker('allergy', eligible, selectedGuests, {
   updateCount(count) {
+   const unselected = eligible.filter(person => person.allergy?.trim() && !selectedGuests.has(person.id));
+   $('#dietary-check').innerHTML = unselected.length ? `<p class="notice">Dietary or serving note, without special seating selected · ${unselected.map(person => esc(personLabel(person))).join(', ')}. Check before accepting.</p>` : '';
    $('#allergy-count').textContent = `${count} ${count === 1 ? 'guest' : 'guests'} selected`;
   }
  });
  $('#allergy-form').onsubmit = event => {
   event.preventDefault();
   try {
-   const candidate = compactPlacement(plan, [...selectedGuests],
+   mode = $('#placement-style').value;
+   const candidate = autoPlacement(plan, [...selectedGuests], mode,
     layout => fitFurniture(layout, layout.doubleLimit, {alignTips:true}));
-   proposal('Automatic placement preview', candidate, () => chooseAllergyGuests(eligible, selectedGuests));
+   proposal('Automatic placement preview', candidate, () => chooseAllergyGuests(eligible, selectedGuests, mode));
   } catch (error) {
    $('#allergy-error').textContent = error.message;
   }
  };
 }
 
+function changedPlaces(candidate) {
+ return plan.people.flatMap(person => {
+  const from = locationLabel(guestSeat(plan, person.id));
+  const to = locationLabel(guestSeat(candidate, person.id));
+  return from === to ? [] : [`<li>${esc(personLabel(person))} · ${esc(from)} → ${esc(to)}</li>`];
+ });
+}
+
 function proposal(title, candidate, goBack) {
- const people = new Map(plan.people.map(person => [person.id, person.name]));
- const changed = candidate.seats.filter(seat => candidate.assignments[seat.id] !== plan.assignments[seat.id]);
- const changes = changed.map(seat => `<li>${esc(seat.table)} · ${esc(seat.id)} ${esc(people.get(plan.assignments[seat.id]) || 'Empty')}
-  → ${esc(people.get(candidate.assignments[seat.id]) || 'Empty')}</li>`).join('');
+ const changes = changedPlaces(candidate);
  const allergyChairs = candidate.seats.filter(seat => seat.zone === 'service');
  dialog(title, `
   ${goBack ? `<p>${Object.keys(candidate.assignments).length} seated · ${candidate.seats.length} chairs · ${allergyChairs.length} allergy places</p>
    <div class="proposal-map">${layoutGraphic(candidate, true, {showAllergies:true})}</div>` : ''}
   <p>${issues(plan).length} current issues → ${issues(candidate).length} proposed issues.</p>
-  ${changes ? `<details><summary>Review ${changed.length} chair changes</summary><ul>${changes}</ul></details>` : ''}
+  <p>${furnitureCounts(plan.tables)} → ${furnitureCounts(candidate.tables)}</p>
+  ${changes.length ? `<details><summary>Review ${changes.length} guest ${changes.length === 1 ? 'move' : 'moves'}</summary><ul>${changes.join('')}</ul></details>` : '<p>No guest moves needed.</p>'}
+  ${issues(candidate).map(issue => `<p class="error">${esc(issue.text)}</p>`).join('')}
   <p class="muted">Named separations come first. The planner also respects seating areas and tries to mix flights.</p>
   <div class="actions">
    <button id="accept" class="primary">Accept placement</button>
@@ -974,10 +1407,18 @@ function suggest() {
 
 async function share(){return accessMenu({rpc,dialog,toast,esc,demo,dirty});}
 function guide() {
+ if (role === 'owner') return dialog('Organiser guide', `<ol class="guide-steps">
+  <li>Find a guest by name. Choose <strong>Move or swap</strong>, then search for another guest or tap a chair. You can undo the last 20 changes in this session.</li>
+  <li>Open <strong>Guests</strong> to add names or keep a group apart. Mark a guest absent from their panel to keep their details and free their seat.</li>
+  <li>Check special service and seating conflicts in the Auto place preview. Start with minimal changes to keep the current layout.</li>
+  <li>Use <strong>More</strong> to check flight mixing, save a named version and finalise seating. Reopen the plan there to make changes.</li>
+  <li>Use <strong>Print</strong> for the seating plan and name cards. For fines, test pages 1 and 2 on one sheet before printing the rest.</li>
+  <li>Reviewers can see special-service markers and review comments. Keep private information in organiser and dietary notes.</li>
+ </ol>`);
  dialog('NCO quick guide', `<ol class="guide-steps">
   <li>Enter your name and the code ${organiserName} gave you. If you have a permanent review link, open it and enter your name.</li>
-  <li>Tap a guest to read their details or leave a note. The note icon beside a name shows there are details to check.</li>
-  <li>Use <strong>General issues</strong> for anything about the whole plan. Your name and the time appear on each note.</li>
+  <li>Search for a guest or tap a seat to see nearby guests and add a note. The note icon beside a name shows there are details to check.</li>
+  <li>Use <strong>Review</strong> for anything about the whole plan. Your name and the time appear on each note.</li>
   <li>${organiserName} manages seating. Highlighted chairs indicate a seating rule to resolve.</li>
   <li>Codes are single-use, and your timer starts when you open the plan. Ask ${organiserName} for a new code if it expires. Permanent links work until ${organiserName} revokes them.</li>
  </ol>`);
@@ -1140,7 +1581,107 @@ function namedPrint(room) {
  </div>`;
 }
 
-async function printView(cards, layoutOnly = false) {
+function cardOptions(initialId) {
+ const all = walkingOrder(joinedRoom(plan));
+ const selection = new Set(initialId ? [initialId] : []);
+ const custom = [];
+ dialog('Print name cards', `
+  <form id="card-form">
+   <label>Cards to print<select id="card-mode">
+    <option value="all">All seated guests in walking order (${all.length})</option>
+    <option value="selected">Reprint or add custom cards</option>
+   </select></label>
+   <div id="card-selection">
+    <div id="cards-selected" class="guest-picker-selected"></div>
+    <label>Find a guest<input id="cards-search" type="search" placeholder="Name or rank"></label>
+    <div id="cards-results" class="guest-picker-results"></div>
+    <label>Custom name, including rank if needed<input id="custom-name" maxlength="120" placeholder="Exactly as it should print"></label>
+    <button type="button" id="add-custom">Add custom card</button>
+    <div id="custom-cards" class="guest-picker-selected"></div>
+   </div>
+   <label><input type="checkbox" id="fines"> Print a fines form on the reverse</label>
+   <p id="duplex-info" class="muted" hidden>Print double-sided on A4, flip on the long edge, at 100% scale. Front and back pages alternate. The backs are mirrored by column. Test pages 1 and 2 on one sheet first.</p>
+   <div id="cut-guide"></div>
+   <button class="primary" id="print-cards">Print cards</button>
+  </form>`);
+ const mode = $('#card-mode');
+ if (initialId || !all.length) mode.value = 'selected';
+ const chosen = () => {
+  const pending = $('#custom-name').value.trim();
+  return mode.value === 'all' ? all : [...plan.people.filter(p => selection.has(p.id)), ...custom,
+   ...(pending ? [{name:pending,rank:''}] : [])];
+ };
+ function refresh() {
+  $('#card-selection').hidden = mode.value === 'all';
+  const count = chosen().length;
+  $('#print-cards').disabled = !count;
+  $('#duplex-info').hidden = !$('#fines').checked;
+  const {sheets, ranges} = cutStacks(chosen());
+  $('#cut-guide').innerHTML = count ? `<p>${count} cards · ${sheets.length} A4 ${sheets.length === 1 ? 'sheet' : 'sheets'}</p>
+   ${mode.value === 'all' ? `<details><summary>Cutting and setup guide</summary>
+    <div class="piles">${ranges.map((range,i) => `<span>Pile ${i+1}<br>${range}</span>`).join('')}</div>
+    <ol><li>Stack the sheets face up in print order, first sheet on top.</li>
+    <li>Cut along the solid borders through the stack. Discard blank pieces. Keep pile 1 on top, followed by piles 2 to 6.</li>
+    <li>Face the battle flag. Start at the top table from left to right. For each prong, starting on the left, walk down its left side, round the tip and back up the right. Fold each card on its dashed line.</li></ol>
+   </details>` : ''}` : '';
+  $('#custom-cards').innerHTML = custom.map((person,i) =>
+   `<button type="button" data-custom="${i}">${esc(person.name)} ×</button>`).join('');
+ }
+ bindGuestPicker('cards', plan.people, selection, {updateCount:refresh});
+ mode.onchange = refresh;
+ $('#fines').onchange = refresh;
+ $('#add-custom').onclick = () => {
+  const input = $('#custom-name');
+  if (!input.value.trim()) return input.focus();
+  custom.push({name:input.value.trim(), rank:''});
+  input.value = '';
+  refresh();
+ };
+ $('#custom-name').oninput = refresh;
+ $('#custom-name').onkeydown = event => {
+  if (event.key === 'Enter') {
+   event.preventDefault();
+   $('#add-custom').click();
+  }
+ };
+ $('#custom-cards').onclick = event => {
+  if (event.target.dataset.custom === undefined) return;
+  custom.splice(Number(event.target.dataset.custom), 1);
+  refresh();
+ };
+ $('#card-form').onsubmit = event => {
+  event.preventDefault();
+  if (chosen().length) printView(true, false, chosen(), $('#fines').checked);
+ };
+ refresh();
+}
+
+function placardSheets(guests, fines) {
+ const measure = document.createElement('canvas').getContext('2d');
+ const {sheets} = cutStacks(guests);
+ function card(person, reverse) {
+  if (!person) return '<div class="unused" aria-hidden="true"></div>';
+  const label = [person.rank, person.name].filter(Boolean).join(' ');
+  if (reverse) return `<article class="card fine-card">
+   <div><h3>Mess dinner fine</h3><strong>${esc(label)}</strong>
+    <p>Forfeit reason</p><div class="writing-lines"><span></span><span></span></div></div>
+   <div><p>Suggested forfeit</p><div class="writing-lines"><span></span><span></span></div></div>
+  </article>`;
+  const printLabel = printName(label, measure, {width:329, height:110, maxSize:34, family:printSerif});
+  const face = nameCardFace(person.rank || 'Cdt', printLabel);
+  return `<article class="card">
+   <div class="card-face upside" aria-hidden="true">${face}</div>
+   <div class="card-face">${face}</div>
+  </article>`;
+ }
+ return sheets.map(sheet => {
+  const front = `<div class="card-sheet">${sheet.map(person => card(person,false)).join('')}</div>`;
+  const back = fines ? `<div class="card-sheet reverse">${reverseSheet(sheet).map(person => card(person,true)).join('')}</div>` : '';
+  return front + back;
+ }).join('');
+}
+
+async function printView(cards, layoutOnly = false, guests = [], fines = false) {
  $('#printout')?.remove();
  const section = document.createElement('section');
  section.id = 'printout';
@@ -1154,30 +1695,8 @@ async function printView(cards, layoutOnly = false) {
  }
  const room = joinedRoom(plan);
  if (cards) {
-  const top = room.seats.filter(seat => seat.side === 'top').sort((a, b) => a.index - b.index);
-  const prongs = room.seats.filter(seat => seat.side !== 'top');
-  const byId = new Map(plan.people.map(person => [person.id, person]));
-  const seated = [...top, ...prongs].map(seat => byId.get(plan.assignments[seat.id])).filter(Boolean);
-  if (!seated.length) {
-   section.remove();
-   return toast('Seat guests before printing name cards.');
-  }
   section.className = 'cards';
-  const measure = document.createElement('canvas').getContext('2d');
-  const sheets = [];
-  for (let start = 0; start < seated.length; start += 6) {
-   const cards = seated.slice(start, start + 6).map(person => {
-    const label = `${person.rank} ${person.name}`;
-    const printLabel = printName(label, measure, {width:329, height:110, maxSize:34, family:printSerif});
-    const face = nameCardFace(person.rank, printLabel);
-    return `<article class="card">
-     <div class="card-face upside" aria-hidden="true">${face}</div>
-     <div class="card-face">${face}</div>
-    </article>`;
-   }).join('');
-   sheets.push(`<div class="card-sheet">${cards}</div>`);
-  }
-  section.innerHTML = sheets.join('');
+  section.innerHTML = placardSheets(guests, fines);
  } else if (layoutOnly) {
   const summary = `${furnitureCounts(room.tables)} · ${room.seats.length} chairs`;
   section.className = 'print-plan';
