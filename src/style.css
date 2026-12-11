@@ -1,3 +1,19 @@
+@font-face {
+ font-family: "Source Sans 3";
+ src: url("./fonts/SourceSans3-Semibold.woff2") format("woff2");
+ font-style: normal;
+ font-weight: 600;
+ font-display: swap;
+}
+
+@font-face {
+ font-family: "Source Serif 4";
+ src: url("./fonts/SourceSerif4-Semibold.woff2") format("woff2");
+ font-style: normal;
+ font-weight: 600;
+ font-display: swap;
+}
+
 :root {
  color-scheme: light;
  --ink: #23323d;
@@ -447,7 +463,8 @@ dialog::backdrop { background: #172b3870; }
 }
 
 @page { size: A4 portrait; margin: 10mm; }
-@page seating-plan { size: A4 portrait; margin: 5mm; }
+@page seating-plan { size: A4 portrait; margin: 0; }
+@page placards { size: A4 portrait; margin: 0; }
 @media print {
  body { background: white; color: black; font: 12pt Arial, sans-serif; }
  #app, #toast, dialog, #room-preview { display: none !important; }
@@ -456,7 +473,7 @@ dialog::backdrop { background: #172b3870; }
  #printout p { font-size: 10pt; }
  #printout .layout-graphic { display: block; width: 190mm; height: auto; max-height: 245mm; }
  #printout.named-print { page: seating-plan; }
- .named-poster { position: relative; width: 100%; }
+ .named-poster { position: relative; width: 209mm; max-width: 100%; margin-inline: auto; }
  .named-poster .poster-frame { position: absolute; inset: 0; width: 100%; height: 100%; }
  .named-poster svg { position: relative; display: block; width: 100%; height: auto; }
  #printout.print-plan { color: #263c34; }
@@ -467,22 +484,34 @@ dialog::backdrop { background: #172b3870; }
  .print-star { color: #875044; font-size: 13pt; }
  .print-plan-diagram { padding-top: 3mm; }
  #printout .print-plan-diagram .layout-graphic { max-height: 242mm; }
- .card-sheet { display: grid; grid-template-columns: repeat(2,95mm); grid-auto-rows: 90mm; break-after: page; }
+ #printout.cards { page: placards; }
+ .card-sheet {
+  display: grid;
+  grid-template: repeat(3,minmax(0,1fr)) / repeat(2,minmax(0,1fr));
+  gap: .8mm;
+  width: 209mm;
+  max-width: 100%;
+  height: 296mm;
+  margin-inline: auto;
+  padding: 5mm;
+  break-inside: avoid;
+  break-after: page;
+ }
  .card-sheet:last-child { break-after: auto; }
- .card { height: 90mm; width: 95mm; border: .2mm solid #b0b0b0; break-inside: avoid; }
+ .card { display: grid; grid-template-rows: repeat(2,minmax(0,1fr)); border: .2mm solid #87939c; break-inside: avoid; }
  .card-face {
-  height: 45mm;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 5mm;
-  border-top: .15mm dashed #aaa;
+  padding: 4mm;
+  border-top: .15mm dashed #98a1a8;
   gap: 2mm;
  }
- .card-face strong { max-width: 100%; font: 400 20pt/1.15 var(--serif); overflow-wrap: anywhere; }
- .card-ornament { color: #34634f; font-size: 11pt; letter-spacing: .12em; }
+ .card-face strong { max-width: 100%; font: 600 25.5pt/1.12 "Source Serif 4", Georgia, serif; }
+ .card-face strong span { display: block; }
+ .card-ornament { display: block; width: 12mm; height: 3.5mm; flex: none; }
  .card-face.upside { transform: rotate(180deg); border: 0; }
  * { print-color-adjust: exact; }
 }

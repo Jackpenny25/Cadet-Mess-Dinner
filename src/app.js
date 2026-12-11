@@ -1051,30 +1051,35 @@ function openRoomPreview() {
  preview.showModal();
 }
 
-function printName(label, width, measure) {
+const printSans = "'Source Sans 3', Arial, sans-serif";
+const printSerif = "'Source Serif 4', Georgia, serif";
+
+function printName(label, measure, {width, height, maxSize, family}) {
  const textWidth = text => measure.measureText(text).width;
- measure.font = '600 17px Arial, sans-serif';
- const singleSize = Math.min(17, 17 * width / textWidth(label));
- if (singleSize >= 15.5) return {lines:[label], size:singleSize};
+ const lineHeight = 1.12;
+ measure.font = `600 ${maxSize}px ${family}`;
+ const singleSize = Math.min(maxSize, maxSize * width / textWidth(label));
+ if (singleSize >= maxSize * .9) return {lines:[label], size:singleSize};
 
  const words = label.split(/\s+/);
  const breaks = [...label.matchAll(/\s+|-/g)].map(match => {
   const after = match.index + match[0].length;
   return [label.slice(0, match[0] === '-' ? after : match.index), label.slice(after)];
  }).filter(lines => lines.every(Boolean));
- for (let size = 17; size >= 8; size -= .5) {
-  measure.font = `600 ${size}px Arial, sans-serif`;
+ for (let size = maxSize; size >= 8; size -= .5) {
+  measure.font = `600 ${size}px ${family}`;
+  if (textWidth(label) <= width) return {lines:[label], size};
   const splits = breaks.map(lines => ({lines, width:Math.max(...lines.map(textWidth))}))
    .filter(split => split.width <= width).sort((a, b) => a.width - b.width);
-  if (splits.length) return {lines:splits[0].lines, size};
-  if (size > 14 || words.some(word => textWidth(word) > width)) continue;
+  if (splits.length && 2 * size * lineHeight <= height) return {lines:splits[0].lines, size};
+  if (3 * size * lineHeight > height || words.some(word => textWidth(word) > width)) continue;
   const lines = [];
   for (const word of words) {
    const joined = lines.length ? `${lines.at(-1)} ${word}` : '';
    if (joined && textWidth(joined) <= width) lines[lines.length - 1] = joined;
    else lines.push(word);
   }
-  if (lines.length * size * 1.1 <= 46) return {lines, size};
+  if (lines.length * size * lineHeight <= height) return {lines, size};
  }
 
  const lines = [''];
@@ -1082,24 +1087,26 @@ function printName(label, width, measure) {
   if (textWidth(lines.at(-1) + char) <= width) lines[lines.length - 1] += char;
   else lines.push(char);
  }
- return {lines, size:Math.min(8, 46 / (lines.length * 1.1))};
+ return {lines, size:Math.min(8, height / (lines.length * lineHeight))};
 }
 
 function namedPrint(room) {
  const measure = document.createElement('canvas').getContext('2d');
  const people = new Map(room.people.map(person => [person.id, person]));
  const topCount = room.seats.filter(seat => seat.side === 'top').length;
- const topWidth = Math.min(96, 800 / Math.max(topCount, 1) - 8);
+ const topWidth = Math.min(100, 800 / Math.max(topCount, 1) - 6);
  const chairs = room.seats.map(seat => {
   const person = people.get(room.assignments[seat.id]);
   const label = person ? personLabel(person) : 'Empty';
-  const width = seat.side === 'top' ? topWidth : 96;
-  const {lines, size} = printName(label, width - 10, measure);
+  const width = seat.side === 'top' ? topWidth : 100;
+  const {lines, size} = printName(label, measure, {
+   width:width - 8, height:46, maxSize:20.5, family:printSans
+  });
   const centre = chairHeight / 2;
   return `<g class="poster-chair" transform="translate(${seat.x + chairWidth / 2} ${seat.y})">
    <rect x="${-width / 2}" width="${width}" height="${chairHeight}" rx="5" fill="#fff" stroke="#a6aebb" stroke-width="1.15"/>
-   <text text-anchor="middle" dominant-baseline="central" fill="#182a3c" font-family="Arial, sans-serif" font-size="${size}" font-weight="600">${lines.map((line, index) =>
-    `<tspan x="0" y="${centre + (index - (lines.length - 1) / 2) * size * 1.1}">${esc(line)}</tspan>`).join('')}</text>
+   <text text-anchor="middle" dominant-baseline="central" fill="#182a3c" font-family="${printSans}" font-size="${size}" font-weight="600" aria-label="${esc(label)}">${lines.map((line, index) =>
+    `<tspan x="0" y="${centre + (index - (lines.length - 1) / 2) * size * 1.12}">${esc(line)}</tspan>`).join('')}</text>
   </g>`;
  }).join('');
  const {outline, seams} = tridentDrawing(room.tables);
@@ -1109,7 +1116,7 @@ function namedPrint(room) {
  const bottom = Math.max(...room.seats.map(seat => seat.y + chairHeight), ...room.tables.map(table => table.y + table.height));
  const scale = Math.min(1.064, 1042 / (bottom - top));
  const title = room.title.toLocaleUpperCase('en-GB');
- measure.font = '700 21px Arial, sans-serif';
+ measure.font = `600 21px ${printSans}`;
  const tracking = title.length > 32 ? 1.5 : 4.7;
  const titleWidth = measure.measureText(title).width;
  const titleSize = Math.min(21, (725 - tracking * title.length) / titleWidth * 21);
@@ -1117,9 +1124,9 @@ function namedPrint(room) {
   <img class="poster-frame" src="${new URL('./print-frame.webp', import.meta.url)}" alt="">
   <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1527" viewBox="0 0 1080 1527"
    role="img" aria-labelledby="poster-title">
-   <text x="540" y="126" text-anchor="middle" fill="#87364a" font-family="Arial, sans-serif"
-    font-size="${titleSize}" font-weight="700" letter-spacing="${tracking}">${esc(title)}</text>
-   <text id="poster-title" x="540" y="204" text-anchor="middle" fill="#223952" font-family="Georgia, serif"
+   <text x="540" y="126" text-anchor="middle" fill="#87364a" font-family="${printSans}"
+    font-size="${titleSize}" font-weight="600" letter-spacing="${tracking}">${esc(title)}</text>
+   <text id="poster-title" x="540" y="204" text-anchor="middle" fill="#223952" font-family="${printSerif}"
     font-size="70" font-weight="600">Seating Plan</text>
    <path d="M411 247h105m48 0h105M409 1415h103m56 0h103" stroke="#8c9ca9" stroke-width="1.3"/>
    <path d="M540 241.5l4.2 5.5-4.2 5.5-4.2-5.5ZM540 1410l4 5-4 5-4-5Z" fill="#87364a"/>
@@ -1137,19 +1144,37 @@ async function printView(cards, layoutOnly = false) {
  $('#printout')?.remove();
  const section = document.createElement('section');
  section.id = 'printout';
+ document.body.append(section);
+ if (!layoutOnly) {
+  await Promise.allSettled([
+   document.fonts.load(`600 21px ${printSans}`),
+   document.fonts.load(`600 34px ${printSerif}`)
+  ]);
+  if (!section.isConnected) return;
+ }
  const room = joinedRoom(plan);
  if (cards) {
   const top = room.seats.filter(seat => seat.side === 'top').sort((a, b) => a.index - b.index);
   const prongs = room.seats.filter(seat => seat.side !== 'top');
   const byId = new Map(plan.people.map(person => [person.id, person]));
   const seated = [...top, ...prongs].map(seat => byId.get(plan.assignments[seat.id])).filter(Boolean);
-  if (!seated.length) return toast('Seat guests before printing name cards.');
+  if (!seated.length) {
+   section.remove();
+   return toast('Seat guests before printing name cards.');
+  }
   section.className = 'cards';
+  const measure = document.createElement('canvas').getContext('2d');
   const sheets = [];
   for (let start = 0; start < seated.length; start += 6) {
-   const cards = seated.slice(start, start + 6).map(person => `<article class="card">
-    ${nameCardFace(person, 'upside')}${nameCardFace(person, '')}
-   </article>`).join('');
+   const cards = seated.slice(start, start + 6).map(person => {
+    const label = `${person.rank} ${person.name}`;
+    const printLabel = printName(label, measure, {width:329, height:110, maxSize:34, family:printSerif});
+    const face = nameCardFace(person.rank, printLabel);
+    return `<article class="card">
+     <div class="card-face upside" aria-hidden="true">${face}</div>
+     <div class="card-face">${face}</div>
+    </article>`;
+   }).join('');
    sheets.push(`<div class="card-sheet">${cards}</div>`);
   }
   section.innerHTML = sheets.join('');
@@ -1165,7 +1190,6 @@ async function printView(cards, layoutOnly = false) {
   section.className = 'named-print';
   section.innerHTML = namedPrint(room);
  }
- document.body.append(section);
  const frame = section.querySelector('.poster-frame');
  if (frame) {
   try {
@@ -1179,11 +1203,12 @@ async function printView(cards, layoutOnly = false) {
 }
 window.addEventListener('afterprint', () => $('#printout')?.remove());
 
-function nameCardFace(person, orientation) {
- return `<div class="card-face ${orientation}">
-  <span class="card-ornament" aria-hidden="true">✦ ❄ ✦</span>
-  <strong class="rank-${esc(person.rank)}">${esc(`${person.rank} ${person.name}`)}</strong>
- </div>`;
+function nameCardFace(rank, {lines, size}) {
+ return `<svg class="card-ornament" viewBox="0 0 48 14" aria-hidden="true">
+  <path d="M24 1v12M18.8 4l10.4 6m-10.4 0l10.4-6" fill="none" stroke="#526a7e" stroke-width="1.3" stroke-linecap="round"/>
+  <path d="m8 3 3 4-3 4-3-4Zm32 0 3 4-3 4-3-4Z" fill="#87364a"/>
+ </svg>
+ <strong class="rank-${esc(rank)}" style="font-size:${size}px">${lines.map(line => `<span>${esc(line)}</span>`).join('')}</strong>`;
 }
 function tick(){if(!expiry||demo)return;const seconds=Math.ceil((new Date(expiry)-Date.now())/1000);if(seconds<=0){clear();login();toast(`Your review session has ended. Ask ${organiserName} for a new code.`);return;}if($('#timer'))$('#timer').textContent=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} remaining`;}
 setInterval(tick, 1000);
