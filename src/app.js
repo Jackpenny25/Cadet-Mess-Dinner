@@ -1,7 +1,7 @@
 import {accessMenu} from './access-menu.js';
-import {blank, compactPlacement, guestSeat, issues, move, parseRoster, rankCorrections,
+import {blank, compactPlacement, guestSeat, issues, move, moveToOpenPosition, parseRoster, rankCorrections,
  ranks, recommendation, reconfigureSeats, reservedCentreSeat, rosterNameKey, setCentreGuests, swapTopSeats, zoneLabels} from './planner.js';
-import {chairHeight, chairWidth, fitFurniture, fitTopTable, furnitureCounts, joinedRoom, prongs, roomWidth, tridentDrawing} from './furniture.js';
+import {chairHeight, chairWidth, fitFurniture, fitTopTable, furnitureCounts, joinedRoom, openProngPositions, prongs, roomWidth, tridentDrawing} from './furniture.js';
 import {config} from './config.js';
 const organiserName = 'FS Penny';
 const organiserAccount = 'Jack';
@@ -51,7 +51,7 @@ function login() {
    </form>
    <details class="owner-access"><summary>Organiser sign-in</summary>
     <form id="ownerLogin">
-     <label>Username<input name="username" required autocomplete="username" value="${organiserName}"></label>
+     <label>Username<input name="username" required autocomplete="username"></label>
      <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
      <button class="primary">Sign in as organiser</button>
     </form>
@@ -72,8 +72,7 @@ function login() {
   const button = event.target.querySelector('button');
   button.disabled = true;
   const username = String(form.get('username') ?? '').trim();
-  const account = username.toLowerCase() === organiserName.toLowerCase() ? organiserAccount : username;
-  const payload = owner ? {username:account, password:form.get('password')} :
+  const payload = owner ? {username, password:form.get('password')} :
    {name:form.get('name'), code:form.get('code'), link:reviewLink};
   try {
    const data = await rpc(owner ? 'owner_login' : reviewLink ? 'link_login' : 'code_login', payload);
@@ -210,7 +209,7 @@ function drawTables(room, {showTypes = false, showLabels = true} = {}) {
  </g>`;
 }
 
-function roomMarkup(room, chairMarkup) {
+function roomMarkup(room, chairMarkup, positions) {
  const height = roomHeight(room);
  const verticalScale = .8;
  const tables = new Map(room.tables.map(table => [table.id, table]));
@@ -222,7 +221,7 @@ function roomMarkup(room, chairMarkup) {
    <svg class="room-tables" viewBox="0 0 ${roomWidth} ${height}" preserveAspectRatio="none" aria-hidden="true">${drawTables(room, {showLabels:false})}</svg>
    ${labels.map(label => `<span class="room-label" data-room-x="${label.x}" data-room-width="${label.text === 'Top table' ? 132 : 86}"
     style="top:${Math.round(label.y * verticalScale) - 11}px">${esc(label.text)}</span>`).join('')}
-   ${room.seats.map(seat => {
+   ${positions.map(seat => {
     const table = tables.get(seat.unit);
     const left = seat.chair === 'left';
     const right = seat.chair === 'right';
@@ -246,17 +245,18 @@ function positionRoom(room) {
  }
 }
 
-function tableMarkup(room, chairMarkup) {
- const groups = ['Top table', ...prongs].filter(group => room.seats.some(seat => seat.table === group));
+function tableMarkup(room, chairMarkup, positions) {
+ const groups = ['Top table', ...prongs].filter(group => positions.some(seat => seat.table === group));
  if (!groups.includes(focusTable)) focusTable = groups[0];
- const seats = room.seats.filter(seat => seat.table === focusTable);
- const units = [...new Set(seats.map(seat => seat.unit))];
+ const seats = positions.filter(seat => seat.table === focusTable);
+ const units = [...new Set(room.tables.filter(table => seats.some(seat => seat.unit === table.id)).map(table => table.id))];
  return `<div class="tables-view">
   <label class="table-picker">Table<select id="table-picker">${groups.map(group =>
    `<option ${group === focusTable ? 'selected' : ''}>${group}</option>`).join('')}</select></label>
   ${units.map(unit => {
    const table = room.tables.find(table => table.id === unit);
-   const chairs = seats.filter(seat => seat.unit === unit);
+   const chairs = seats.filter(seat => seat.unit === unit).sort((a, b) =>
+    a.index - b.index || a.chair.localeCompare(b.chair));
    return `<section class="table-card">
     <h3>${unit === 'head' ? 'Top table' : `Table ${table.number}`}</h3>
     <div class="chair-list ${unit === 'head' ? 'head-chairs' : ''}">${chairs.map(seat => chairMarkup(seat)).join('')}</div>
@@ -291,11 +291,18 @@ function render() {
  const infoById = guestInfoLabels(owner);
  if (!people.has(selected)) selected = '';
  const room = joinedRoom(plan);
+ const open = owner && selected ? openProngPositions(room) : [];
+ const openByKey = new Map(open.map(position => [position.key, position]));
+ const positions = [...room.seats, ...open];
  const showRoom = mapView === 'room' || (!mapView && !smallScreen.matches);
  const mapScroll = $('.map-scroll');
  const mapOffset = [mapScroll?.scrollLeft || 0, mapScroll?.scrollTop || 0];
  const guestFilter = $('#search')?.value || '';
  const chairMarkup = seat => {
+  if (seat.key) {
+   const label = `Open position · ${seat.table} · ${seat.chair} side · row ${seat.prongRow + 1}`;
+   return `<button class="seat open-position" data-open-position="${esc(seat.key)}" aria-label="${esc(label)}" title="${esc(label)}">+ Place</button>`;
+  }
   const person = people.get(plan.assignments[seat.id]);
   return seatMarkup(seat, person, flagged.has(person?.id), owner, infoById.get(person?.id));
  };
@@ -340,8 +347,8 @@ function render() {
      }).join('') || '<p class="empty">Add guests or import a roster.</p>'}</div>
     </details>
     <details class="panel sidebar-panel" id="general-panel" ${issuesExpanded ? 'open' : ''}>
-     <summary>General issues <span>${comments.filter(comment => !comment.person).length}</span></summary>
-     ${comments.filter(comment => !comment.person).map(commentMarkup).join('') || '<p class="muted">No issues raised yet.</p>'}
+     <summary>General issues <span id="general-note-count">${comments.filter(comment => !comment.person).length}</span></summary>
+     ${commentList(comments.filter(comment => !comment.person), 'No issues raised yet.')}
      <form id="general"><textarea name="body" required maxlength="2000" placeholder="Add an issue…" aria-label="General issue"></textarea><button>Add note</button></form>
     </details>
    </aside>
@@ -356,9 +363,9 @@ function render() {
      <button id="move-seats" aria-pressed="${movingTopSeats}">Move top-table chairs</button>
      <label>Paint seats<select id="paint"><option value="">Off</option>${areaOptions(paint)}</select></label>
      ${movingTopSeats ? '<p class="muted">Select two top-table chairs to swap their positions.</p>' :
-      selected ? `<p class="muted">Choose a chair for ${esc(personLabel(people.get(selected)))}. <button id="cancel-placement">Cancel</button></p>` : ''}
+      selected ? `<p class="muted">Choose a chair or an open position for ${esc(personLabel(people.get(selected)))}. <button id="cancel-placement">Cancel</button></p>` : ''}
     </div>` : ''}
-    ${showRoom ? roomMarkup(room, chairMarkup) : tableMarkup(room, chairMarkup)}
+    ${showRoom ? roomMarkup(room, chairMarkup, positions) : tableMarkup(room, chairMarkup, positions)}
    </section>
   </div>
  </main><dialog id="dialog"></dialog>`;
@@ -454,6 +461,19 @@ function render() {
    };
   }
  });
+ document.querySelectorAll('[data-open-position]').forEach(button => {
+  button.onclick = () => {
+   const position = openByKey.get(button.dataset.openPosition);
+   try {
+    const next = moveToOpenPosition(plan, selected, position);
+    if (next === plan) return toast('This guest or position is unavailable.');
+    selected = '';
+    update(next);
+   } catch (error) {
+    toast(error.message);
+   }
+  };
+ });
  $('#general').onsubmit = event => {
   event.preventDefault();
   addNote(null, new FormData(event.target).get('body'));
@@ -544,7 +564,44 @@ function areaOptions(selectedArea) {
   `<option value="${value}" ${selectedArea === value ? 'selected' : ''}>${label}</option>`).join('');
 }
 
-function commentMarkup(c){return `<article class="comment"><strong>${esc(c.author)}</strong><small>${esc(new Date(c.created).toLocaleString('en-GB'))}</small><p>${esc(c.body)}</p></article>`;}
+function commentList(notes, emptyText) {
+ return `<div class="comment-list" data-empty-text="${esc(emptyText)}">
+  ${notes.map(note => `<article class="comment"><strong>${esc(note.author)}</strong>
+   <small>${esc(new Date(note.created).toLocaleString('en-GB'))}</small>
+   <p>${esc(note.body)}</p>
+   ${role === 'owner' && note.id ? `<button type="button" data-delete-note="${esc(note.id)}">Delete note</button>` : ''}</article>`).join('')
+   || `<p class="muted">${esc(emptyText)}</p>`}
+ </div>`;
+}
+
+async function deleteNote(button) {
+ const note = comments.find(note => note.id === button.dataset.deleteNote);
+ if (role !== 'owner' || !note || !confirm('Permanently delete this note?')) return;
+ button.disabled = true;
+ const epoch = sessionEpoch;
+ try {
+  if (!demo) await rpc('delete_note', {id:note.id});
+  if (epoch !== sessionEpoch) return;
+  comments = comments.filter(comment => comment.id !== note.id);
+  const list = button.closest('.comment-list');
+  if (list?.isConnected) {
+   button.closest('.comment').remove();
+   if (!list.querySelector('.comment')) list.innerHTML = `<p class="muted">${esc(list.dataset.emptyText)}</p>`;
+  }
+  $('#general-note-count').textContent = comments.filter(comment => !comment.person).length;
+  const modal = $('#dialog');
+  if (modal.open && !modal.dataset.notesChanged) {
+   modal.dataset.notesChanged = 'true';
+   modal.addEventListener('close', render, {once:true});
+  } else if (!modal.open && (note.person || !list?.isConnected)) render();
+  toast('Note deleted.');
+ } catch (error) {
+  if (epoch === sessionEpoch) toast(error.message);
+ } finally {
+  button.disabled = false;
+ }
+}
+
 function dialog(title,body){const modal=$('#dialog');modal.innerHTML=`<div class="dialog-head"><h2>${esc(title)}</h2><button id="close" aria-label="Close">×</button></div>${body}`;$('#close').onclick=()=>modal.close();if(!modal.open)modal.showModal();else modal.scrollTop=0;}
 function details(id) {
  const owner = role === 'owner';
@@ -580,7 +637,7 @@ function details(id) {
  </form>` : `<p>${esc(zoneLabels[person.area])} seating · ${esc(person.flight ? person.flight + ' Flight' : 'HQ / guest')}</p>
  <p>Dietary: ${esc(person.allergy || 'None recorded')}</p><p>${esc(person.note)}</p>`}
  <h3>Review notes</h3>
- ${comments.filter(comment => comment.person === person.id).map(commentMarkup).join('') || '<p class="muted">No review notes yet.</p>'}
+ ${commentList(comments.filter(comment => comment.person === person.id), 'No review notes yet.')}
  ${id ? '<form id="personNote"><textarea name="body" required maxlength="2000" placeholder="Add your observation…" aria-label="Guest note"></textarea><button>Add note</button></form>' : ''}`);
 
  if (owner) {
@@ -674,7 +731,7 @@ function bindGuestPicker(prefix, eligible, selectedGuests, {limit = Infinity, up
 async function addNote(person, body) {
  if (!body.trim()) return;
  if (demo) {
-  comments.push({person, body, author:'Demo organiser', created:new Date().toISOString()});
+  comments.push({id:crypto.randomUUID(), person, body, author:'Demo organiser', created:new Date().toISOString()});
   render();
   return;
  }
@@ -926,7 +983,7 @@ function proposal(title, candidate, goBack) {
  const pending = candidate.provisionalAllergySeats?.length || 0;
  dialog(title, `
   ${goBack ? `<p>${Object.keys(candidate.assignments).length} seated · ${candidate.seats.length} chairs · ${allergyChairs.length} allergy places${pending ? ` · ${pending} temporary` : ''}</p>
-   <div class="proposal-map">${layoutGraphic(candidate, true, {showTemporary:true})}</div>` : ''}
+   <div class="proposal-map">${layoutGraphic(candidate, true, {showTemporary:true, showAllergies:true})}</div>` : ''}
   <p>${issues(plan).length} current issues → ${issues(candidate).length} proposed issues.</p>
   ${changes ? `<details><summary>Review ${changed.length} chair changes</summary><ul>${changes}</ul></details>` : ''}
   <p class="muted">Named separations come first. The planner also respects seating areas and tries to mix flights.</p>
@@ -960,7 +1017,7 @@ function guide() {
   <li>Codes are single-use, and your timer starts when you open the plan. Ask ${organiserName} for a new code if it expires. Permanent links work until ${organiserName} revokes them.</li>
  </ol>`);
 }
-function layoutGraphic(room, named = false, {showTemporary = false} = {}) {
+function layoutGraphic(room, named = false, {showTemporary = false, showAllergies = false} = {}) {
  const people = named ? new Map(room.people.map(person => [person.id, person])) : null;
  const chairs = room.seats.map(seat => {
   const person = people?.get(room.assignments[seat.id]);
@@ -973,7 +1030,7 @@ function layoutGraphic(room, named = false, {showTemporary = false} = {}) {
    return lines;
   }, []);
   const provisional = room.provisionalAllergySeats?.includes(seat.id);
-  const allergySeat = named && seat.zone === 'service' && !provisional;
+  const allergySeat = showAllergies && seat.zone === 'service' && !provisional;
   const temporary = showTemporary && provisional;
   return `<g transform="translate(${Number(seat.x)},${Number(seat.y)})">
    <rect width="${chairWidth}" height="${chairHeight}" rx="7" fill="${allergySeat || temporary ? '#fff0d4' : 'white'}" stroke="${allergySeat || temporary ? '#aa7929' : '#8299a6'}"${temporary ? ' stroke-dasharray="5 3"' : ''}/>
@@ -1054,8 +1111,13 @@ function printView(cards, layoutOnly = false) {
  } else {
   const title = layoutOnly ? 'Table layout' : plan.title;
   const summary = layoutOnly ? `${furnitureCounts(room.tables)} · ${room.seats.length} chairs` :
-   `${Object.keys(plan.assignments).length} seated`;
-  section.innerHTML = `<h1>${esc(title)}</h1><p>${esc(summary)}</p>${layoutGraphic(room, !layoutOnly)}`;
+   `Seating plan · ${Object.keys(plan.assignments).length} seated`;
+  section.className = 'print-plan';
+  section.innerHTML = `<div class="print-plan-heading">
+   <span class="print-star" aria-hidden="true">✦</span>
+   <div><h1>${esc(title)}</h1><p>${esc(summary)}</p></div>
+   <span class="print-star" aria-hidden="true">✦</span>
+  </div><div class="print-plan-diagram">${layoutGraphic(room, !layoutOnly)}</div>`;
  }
  document.body.append(section);
  window.print();
@@ -1101,5 +1163,9 @@ window.addEventListener('beforeunload', event => {
   event.preventDefault();
   event.returnValue = '';
  }
+});
+$('#app').addEventListener('click', event => {
+ const button = event.target.closest('[data-delete-note]');
+ if (button) deleteNote(button);
 });
 if(reviewSession&&config.url)load();else login();

@@ -301,6 +301,29 @@ export function move(plan, person, seat) {
  return {...plan, assignments:moveAssignments(plan.assignments, person, seat)};
 }
 
+export function moveToOpenPosition(plan, personId, {key, ...position}) {
+ const person = plan.people.find(guest => guest.id === personId);
+ const from = guestSeat(plan, personId);
+ if (!person || from?.locked || reservedCentreSeat(plan, from?.id)) return plan;
+ if (plan.seats.some(seat => seat.unit === position.unit && seat.row === position.row && seat.chair === position.chair)) return plan;
+ const seats = plan.seats.filter(seat => seat !== from || seat.side === 'top');
+ if (seats.length >= 200) throw Error('The plan can hold up to 200 chairs.');
+ const ids = new Set(seats.map(seat => seat.id));
+ const prefix = position.table.at(-1);
+ let number = position.prongRow * 2 + (position.side === 'right' ? 2 : 1);
+ while (ids.has(`${prefix}-${number}`)) number++;
+ const id = `${prefix}-${number}`;
+ const provisional = plan.provisionalAllergySeats?.includes(from?.id);
+ const seat = {...position, id, zone:provisional || person.area === 'service' ? 'service' : 'main'};
+ const index = seats.findIndex(existing => existing.table === seat.table && (existing.side === 'end' ||
+  existing.prongRow > seat.prongRow || (existing.prongRow === seat.prongRow && existing.chair === 'right')));
+ const nextProng = seats.findIndex(existing => existing.side !== 'top' && existing.table > seat.table);
+ seats.splice(index >= 0 ? index : nextProng >= 0 ? nextProng : seats.length, 0, seat);
+ const next = {...plan, seats, assignments:moveAssignments(plan.assignments, personId, id)};
+ if (provisional) next.provisionalAllergySeats = plan.provisionalAllergySeats.map(chair => chair === from.id ? id : chair);
+ return next;
+}
+
 function scoring(plan) {
  const people = new Map(plan.people.map(person => [person.id, person]));
  const separate = new Map(plan.people.map(person => [person.id, new Set(person.avoid || [])]));

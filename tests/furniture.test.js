@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeWithLocks, blank, centreSeats, compactPlacement, issues, layout, move, neighbours, optimise, reconfigureSeats,
+import {arrangeWithLocks, blank, centreSeats, compactPlacement, issues, layout, move, moveToOpenPosition, neighbours, optimise, reconfigureSeats,
  score, setCentreGuests, swapTopSeats} from '../src/planner.js';
-import {chairWidth, fitFurniture, fitTopTable, joinedRoom, roomWidth, tridentDrawing} from '../src/furniture.js';
+import {chairWidth, fitFurniture, fitTopTable, joinedRoom, openProngPositions, roomWidth, tridentDrawing} from '../src/furniture.js';
 
 const guest = (id, area = 'main', flight = '', avoid = []) => ({id, name:id, area, flight, avoid});
 const random = () => {
@@ -202,4 +202,23 @@ test('provisional chairs keep reminders separate from confirmed allergy requirem
  assert.deepEqual(room.provisionalAllergySeats, [temporary.id, tip.id]);
  assert.equal(confirmed.people.find(person => person.id === 'placeholder-one').area, 'main');
  assert.equal(confirmed.people.find(person => person.id === 'placeholder-two').area, 'main');
+});
+
+test('a tip guest can move into an open side position with their seating area and chair count preserved', () => {
+ const plan = fitFurniture({...blank(), seats:layout([17, 17, 18], 6, ['service', 'service', 'service'])});
+ const tip = plan.seats.find(seat => seat.table === 'Prong 3' && seat.chair === 'south');
+ plan.people = [guest('tip-guest', 'service')];
+ plan.assignments = {[tip.id]:'tip-guest'};
+ const vacancy = openProngPositions(plan).find(seat => seat.table === tip.table && seat.chair === 'right' && seat.prongRow === tip.prongRow);
+ assert.ok(vacancy);
+ const moved = moveToOpenPosition(plan, 'tip-guest', vacancy);
+ const seat = moved.seats.find(seat => moved.assignments[seat.id] === 'tip-guest');
+ assert.equal(seat.chair, 'right');
+ assert.equal(seat.zone, 'service');
+ assert.equal(moved.seats.length, plan.seats.length);
+ assert.deepEqual(moved.tables, plan.tables);
+ assert.deepEqual(issues(moved), []);
+ assert.ok(!moved.seats.some(seat => seat.table === tip.table && seat.chair === 'south'));
+ tip.locked = true;
+ assert.equal(moveToOpenPosition(plan, 'tip-guest', vacancy), plan);
 });

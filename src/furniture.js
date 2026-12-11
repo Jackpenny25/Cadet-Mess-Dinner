@@ -133,6 +133,26 @@ export function fitTopTable(candidate, previous) {
  return {...candidate, seats:[...seats, ...prongSeats], tables:[...tables, ...prongTables], joinedTables:true};
 }
 
+export function openProngPositions(room) {
+ const occupied = new Set(room.seats.map(seat => `${seat.unit}/${seat.row}/${seat.chair}`));
+ return prongs.flatMap(group => {
+  let prongRow = 0;
+  return room.tables.filter(table => table.group === group).flatMap(table => {
+   const rows = table.type === 'double' ? 2 : 1;
+   return Array.from({length:rows}, (_, row) => {
+    const index = prongRow++;
+    return [['left', -98], ['right', 98]].flatMap(([side, offset]) => {
+     const key = `${table.id}/${row}/${side}`;
+     if (occupied.has(key)) return [];
+     return [{key, table:group, unit:table.id, side, chair:side, row, index, prongRow:index,
+      x:table.x + table.width / 2 + offset - chairWidth / 2,
+      y:table.y + table.height / rows * (row + .5) - chairHeight / 2}];
+    });
+   }).flat();
+  });
+ });
+}
+
 export function tridentDrawing(tables) {
  const top = tables.filter(table => table.group === head);
  const left = Number(top[0].x);

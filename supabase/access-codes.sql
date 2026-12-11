@@ -54,6 +54,8 @@ begin
  if (select count(*) from dinner_private.notes where author=author_name and created>now_time-interval '1 minute')>=10 then raise exception 'Please wait before adding more notes';end if;
  if payload->>'person' is not null and not exists(select 1 from dinner_private.plan, jsonb_array_elements(document->'people') p where p->>'id'=payload->>'person') then raise exception 'Guest no longer exists';end if;
  insert into dinner_private.notes(person,body,author) values(payload->>'person',trim(payload->>'body'),author_name);return '{}'::jsonb;
+ elsif action='delete_note' and owner_ok then
+ delete from dinner_private.notes where id=(payload->>'id')::uuid;return '{}'::jsonb;
  elsif action='save' and owner_ok then
  perform dinner_private.validate_plan(payload->'plan');
  update dinner_private.plan set document=payload->'plan',version=version+1 where version=(payload->>'version')::integer returning * into current_plan;
