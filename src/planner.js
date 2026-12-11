@@ -78,8 +78,9 @@ export function arrangeWithLocks(original, candidate) {
 
 export function compactPlacement(plan, allergyIds, arrange, random = Math.random) {
  const allergyGuests = new Set(allergyIds);
+ const centre = new Set(plan.centreGuests || []);
  const people = plan.people.map(person => {
-  if (person.area === 'top') return person;
+  if (person.area === 'top' && (centre.has(person.id) || !allergyGuests.has(person.id))) return person;
   const area = allergyGuests.has(person.id) ? 'service' : 'main';
   return area === person.area ? person : {...person, area};
  });

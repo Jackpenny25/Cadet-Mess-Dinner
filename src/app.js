@@ -907,7 +907,7 @@ function previewNewGuests(preview, text) {
 }
 function autoPlace() {
  if (!plan.people.length) return toast('Add guests first.');
- const eligible = plan.people.filter(person => person.area !== 'top');
+ const eligible = plan.people.filter(person => !plan.centreGuests?.includes(person.id));
  const selectedGuests = new Set(eligible.filter(person => person.area === 'service').map(person => person.id));
  chooseAllergyGuests(eligible, selectedGuests);
 }
