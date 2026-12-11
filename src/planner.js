@@ -73,54 +73,49 @@ export function arrangeWithLocks(original, candidate) {
    throw Error(`Unlock seat ${old.id} before changing its position or removing it.`);
   }
  }
- for (const id of original.provisionalAllergySeats || []) {
-  const old = original.seats.find(seat => seat.id === id);
-  const seat = byId.get(id);
-  if (!old || !seat || seat.zone !== 'service' || seat.x !== old.x || seat.y !== old.y) {
-   throw Error('Confirm the allergy places before changing or removing a temporary chair.');
-  }
- }
  return setCentreGuests(candidate, candidate.centreGuests || []);
 }
 
 export function compactPlacement(plan, allergyIds, arrange, random = Math.random) {
  const allergyGuests = new Set(allergyIds);
- const centre = new Set(plan.centreGuests || []);
- if (allergyGuests.size > 4 || allergyGuests.size !== allergyIds.length ||
-     allergyIds.some(id => centre.has(id) || !plan.people.some(person => person.id === id))) {
-  throw Error('Choose up to four different guests outside the fixed centre pair.');
- }
- const existingTemporary = plan.provisionalAllergySeats?.length || 0;
- const allergyPlaces = existingTemporary ? 4 : allergyGuests.size;
- const remainingTemporary = allergyPlaces - allergyGuests.size;
- if (remainingTemporary > existingTemporary) {
-  throw Error(`Select at least ${allergyPlaces - existingTemporary} confirmed guests to keep the temporary places.`);
- }
  const people = plan.people.map(person => {
-  const area = allergyGuests.has(person.id) ? 'service' : person.area === 'service' ? 'main' : person.area;
+  if (person.area === 'top') return person;
+  const area = allergyGuests.has(person.id) ? 'service' : 'main';
   return area === person.area ? person : {...person, area};
  });
+ const guestsById = new Map(people.map(person => [person.id, person]));
  const top = people.filter(person => person.area === 'top').length;
  if (top > 10) throw Error('The top table can fit up to ten chairs.');
 
  const prongs = ['Prong 1', 'Prong 2', 'Prong 3'];
  const prongGuests = people.length - top;
- const ends = prongs.map((_, index) => index < allergyPlaces ? 'service' : '');
+ const serviceCount = people.filter(person => person.area === 'service').length;
+ const locked = plan.seats.filter(seat => seat.locked);
+ const lockedService = new Set(locked.filter(seat =>
+  guestsById.get(plan.assignments[seat.id])?.area === 'service').map(seat => seat.id));
+ let tipsNeeded = serviceCount - lockedService.size;
+ const ends = prongs.map(table => {
+  const tip = locked.find(seat => seat.table === table && seat.side === 'end');
+  if (tip) return lockedService.has(tip.id) ? 'service' : 'main';
+  if (tipsNeeded <= 0) return '';
+  tipsNeeded--;
+  return 'service';
+ });
  const requiredEndCount = ends.filter(Boolean).length;
  if ((prongGuests - requiredEndCount) % 2 && requiredEndCount < prongs.length) {
-  ends[requiredEndCount] = 'main';
+  ends[ends.indexOf('')] = 'main';
  }
  const sideTotal = prongGuests - ends.filter(Boolean).length;
  const targets = prongs.map(table => plan.seats.filter(seat => seat.table === table && plan.assignments[seat.id]).length);
- const minimum = prongs.map(table => Math.max(0, ...plan.seats.filter(seat =>
-  seat.table === table && seat.locked && seat.side !== 'end').map(seat =>
+ const minimum = prongs.map(table => Math.max(0, ...locked.filter(seat =>
+  seat.table === table && seat.side !== 'end').map(seat =>
   (seat.prongRow ?? seat.index) * 2 + (seat.side === 'right' ? 2 : 1))));
  let counts;
  let bestCost = Infinity;
  for (let left = minimum[0]; left <= 40; left++) {
   for (let middle = minimum[1]; middle <= 40; middle++) {
    const right = sideTotal - left - middle;
-   if (right < minimum[2] || right > 40 || (allergyPlaces === 4 && !left)) continue;
+   if (right < minimum[2] || right > 40) continue;
    const sides = [left, middle, right];
    const totals = sides.map((count, index) => count + Number(Boolean(ends[index])));
    const gaps = sides.reduce((total, count) => total + count % 2, 0);
@@ -136,48 +131,16 @@ export function compactPlacement(plan, allergyIds, arrange, random = Math.random
  }
  if (!counts) throw Error('The roster cannot fit this layout with the current chair locks.');
 
- const confirmed = {...plan, people};
- delete confirmed.provisionalAllergySeats;
- const room = reconfigureSeats(confirmed, counts, top, ends, arrange);
- const extraSeat = allergyPlaces === 4 ? room.seats.filter(seat => seat.table === prongs[0] && seat.chair === 'left').at(-1) : null;
+ const room = reconfigureSeats({...plan, people}, counts, top, ends, arrange);
+ const endsByProng = new Map(prongs.map(table => [table, Math.max(0, ...room.seats
+  .filter(seat => seat.table === table && seat.side !== 'end').map(seat => seat.prongRow ?? seat.index))]));
+ const distanceFromTip = seat => seat.side === 'end' ? -1 : endsByProng.get(seat.table) - (seat.prongRow ?? seat.index);
+ const available = room.seats.filter(seat => seat.side !== 'top' && !seat.locked)
+  .sort((a, b) => distanceFromTip(a) - distanceFromTip(b) || a.table.localeCompare(b.table) || a.index - b.index);
+ const serviceSeats = new Set([...lockedService, ...available.slice(0, serviceCount - lockedService.size).map(seat => seat.id)]);
  const seats = room.seats.map(seat => ({...seat,
-  zone:seat.side === 'top' ? 'top' : seat === extraSeat || (seat.side === 'end' && seat.zone === 'service') ? 'service' : 'main'}));
- const candidate = remainingTemporary ? carryTemporaryPlaces(plan, {...room, seats}, remainingTemporary, random) : {...room, seats};
- const provisional = new Set(candidate.provisionalAllergySeats || []);
- const guestsById = new Map(people.map(person => [person.id, person]));
- for (const seat of seats) {
-  const guest = guestsById.get(candidate.assignments[seat.id]);
-  if (seat.locked && (!guest || guest.area !== placementZone(seat, provisional))) {
-   throw Error(`Unlock seat ${seat.id} before changing its seating area.`);
-  }
- }
- return optimise(candidate, random);
-}
-
-function carryTemporaryPlaces(previous, room, count, random) {
- const eligible = new Set(room.people.filter(person => person.rank === 'Cdt' && person.flight === '4' &&
-  person.area === 'main' && !person.allergy?.trim()).map(person => person.id));
- const oldSeats = new Map(previous.seats.map(seat => [seat.id, seat]));
- const locked = new Set(room.seats.filter(seat => seat.locked).map(seat => room.assignments[seat.id]));
- const places = previous.provisionalAllergySeats.map(id => {
-  const old = oldSeats.get(id);
-  const seat = old && room.seats.find(seat => seat.zone === 'service' && seat.table === old.table && seat.side === old.side);
-  return {seat, occupant:previous.assignments[id]};
- }).filter(place => place.seat).sort((a, b) => Number(eligible.has(b.occupant)) - Number(eligible.has(a.occupant))).slice(0, count);
- if (places.length !== count) throw Error('The temporary allergy places do not fit the proposed layout.');
-
- const preferred = new Set(places.map(place => place.occupant));
- const used = new Set();
- let assignments = room.assignments;
- for (const {seat, occupant} of places) {
-  const allowed = id => eligible.has(id) && !used.has(id) && (!locked.has(id) || room.assignments[seat.id] === id);
-  const available = [...eligible].filter(id => allowed(id) && !preferred.has(id));
-  const guest = seat.locked ? room.assignments[seat.id] : allowed(occupant) ? occupant : available[Math.floor(random() * available.length)];
-  if (!allowed(guest)) throw Error('There are not enough available 4 Flight cadets for the temporary allergy places.');
-  used.add(guest);
-  assignments = moveAssignments(assignments, guest, seat.id);
- }
- return {...room, assignments, provisionalAllergySeats:places.map(place => place.seat.id)};
+  zone:seat.side === 'top' ? 'top' : serviceSeats.has(seat.id) ? 'service' : 'main'}));
+ return optimise({...room, seats}, random);
 }
 
 export function centreSeats(plan) {
@@ -251,23 +214,18 @@ function explicitConflict(a, b, opposite) {
  return (a.unit && b.unit && a.unit !== 'head' && a.unit === b.unit) || neighbours(a, b, opposite);
 }
 
-function placementZone(seat, provisional) {
- return provisional.has(seat.id) ? 'main' : seat.zone;
-}
-
 export function issues(plan) {
  const warnings = [];
  const seatsByGuest = new Map(plan.seats.map(seat => [plan.assignments[seat.id], seat]));
  const people = new Map(plan.people.map(person => [person.id, person]));
  const seen = new Set();
- const provisional = new Set(plan.provisionalAllergySeats || []);
  for (const person of plan.people) {
   const seat = seatsByGuest.get(person.id);
   if (!seat) {
    warnings.push({type:'unseated', person:person.id, text:`${person.name} is unseated`});
    continue;
   }
-  if (placementZone(seat, provisional) !== person.area) {
+  if (seat.zone !== person.area) {
    warnings.push({type:'area', person:person.id, text:`${person.name} needs ${zoneLabels[person.area].toLowerCase()} seating`});
   }
   for (const id of person.avoid || []) {
@@ -313,15 +271,12 @@ export function moveToOpenPosition(plan, personId, {key, ...position}) {
  let number = position.prongRow * 2 + (position.side === 'right' ? 2 : 1);
  while (ids.has(`${prefix}-${number}`)) number++;
  const id = `${prefix}-${number}`;
- const provisional = plan.provisionalAllergySeats?.includes(from?.id);
- const seat = {...position, id, zone:provisional || person.area === 'service' ? 'service' : 'main'};
+ const seat = {...position, id, zone:person.area === 'service' ? 'service' : 'main'};
  const index = seats.findIndex(existing => existing.table === seat.table && (existing.side === 'end' ||
   existing.prongRow > seat.prongRow || (existing.prongRow === seat.prongRow && existing.chair === 'right')));
  const nextProng = seats.findIndex(existing => existing.side !== 'top' && existing.table > seat.table);
  seats.splice(index >= 0 ? index : nextProng >= 0 ? nextProng : seats.length, 0, seat);
- const next = {...plan, seats, assignments:moveAssignments(plan.assignments, personId, id)};
- if (provisional) next.provisionalAllergySeats = plan.provisionalAllergySeats.map(chair => chair === from.id ? id : chair);
- return next;
+ return {...plan, seats, assignments:moveAssignments(plan.assignments, personId, id)};
 }
 
 function scoring(plan) {
@@ -330,7 +285,6 @@ function scoring(plan) {
  const hasRules = plan.people.some(person => person.avoid?.length);
  const pairs = [];
  const {seats} = plan;
- const provisional = new Set(plan.provisionalAllergySeats || []);
  seats.forEach((first, index) => {
   for (let i = index + 1; i < seats.length; i++) {
    const second = seats[i];
@@ -344,7 +298,7 @@ function scoring(plan) {
   let value = people.size * 10000;
   for (const seat of seats) {
    const guest = people.get(assignments[seat.id]);
-   if (guest && guest.area === placementZone(seat, provisional)) value -= 10000;
+   if (guest && guest.area === seat.zone) value -= 10000;
    else if (guest) value -= 1;
   }
   for (const {first, second, close, sameTable, conflict} of pairs) {
@@ -364,7 +318,7 @@ export function score(plan) {
 
 function fixedSeats(plan) {
  const centre = plan.centreGuests?.length ? centreSeats(plan) : [];
- const fixed = new Set([...centre.map(seat => seat.id), ...(plan.provisionalAllergySeats || [])]);
+ const fixed = new Set(centre.map(seat => seat.id));
  for (const seat of plan.seats) if (seat.locked) fixed.add(seat.id);
  return fixed;
 }
@@ -374,12 +328,11 @@ export function optimise(plan, random = Math.random) {
  const movable = plan.seats.filter(seat => !fixed.has(seat.id));
  const assignments = Object.fromEntries([...fixed].filter(id => plan.assignments[id]).map(id => [id, plan.assignments[id]]));
  const fixedGuests = new Set(Object.values(assignments));
- const provisional = new Set(plan.provisionalAllergySeats || []);
  const guests = plan.people.filter(person => !fixedGuests.has(person.id))
   .sort((first, second) => (second.avoid?.length || 0) - (first.avoid?.length || 0));
  for (const person of guests) {
   const available = movable.filter(seat => !assignments[seat.id]);
-  const seat = available.find(seat => placementZone(seat, provisional) === person.area) || available[0];
+  const seat = available.find(seat => seat.zone === person.area) || available[0];
   if (seat) assignments[seat.id] = person.id;
  }
  const costOf = scoring(plan);

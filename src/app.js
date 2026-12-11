@@ -90,7 +90,10 @@ function login() {
  $('#reviewLogin').onsubmit = event => enter(event, false);
  $('#ownerLogin').onsubmit = event => enter(event, true);
 }
-async function load(){try{if(!reviewSession)return login();const data=await rpc('read');plan=joinedRoom(data.plan);version=data.version;role=data.role;comments=data.comments||[];expiry=data.expires;resetPersistence();render();}catch(e){clear();login();toast(e.message);}}
+function loadRoom({provisionalAllergySeats, ...room}) {
+ return joinedRoom(room);
+}
+async function load(){try{if(!reviewSession)return login();const data=await rpc('read');plan=loadRoom(data.plan);version=data.version;role=data.role;comments=data.comments||[];expiry=data.expires;resetPersistence();render();}catch(e){clear();login();toast(e.message);}}
 function resetPersistence() {
  clearTimeout(saveTimer);
  sessionEpoch++;
@@ -175,12 +178,11 @@ function seatMarkup(seat, person, flagged, owner, info) {
  const locked = seat.locked || fixedCentre;
  const active = movingTopSeats ? firstTopSeat === seat.id : Boolean(person && person.id === selected);
  const label = person ? personLabel(person) : `Empty chair ${seat.id}`;
- const provisional = plan.provisionalAllergySeats?.includes(seat.id);
  const lockLabel = owner && locked ? fixedCentre ? 'Fixed centre seat' : 'Locked seat' : '';
  const flight = flightLabel(person?.flight);
- const accessibleLabel = [label, flight, info, lockLabel, owner && provisional ? 'Temporary allergy place' : ''].filter(Boolean).join(' · ');
+ const accessibleLabel = [label, flight, info, lockLabel].filter(Boolean).join(' · ');
  const rail = flight && person.flight !== 'HQ' ? `<span class="flight-rail f${esc(person.flight)}" aria-hidden="true"></span>` : '';
- return `<button class="seat ${seat.zone === 'service' && !provisional ? 'allergy-seat' : ''} ${owner && provisional ? 'provisional-chair' : ''}
+ return `<button class="seat ${seat.zone === 'service' ? 'allergy-seat' : ''}
   ${person ? 'occupied' : 'empty-seat'} ${flagged ? 'invalid' : ''} ${active ? 'selected' : ''}${lockLabel ? ' fixed-chair' : ''}"
   id="seat-${esc(seat.id)}" data-seat="${esc(seat.id)}" aria-label="${esc(accessibleLabel)}" title="${esc(accessibleLabel)}"
   ${person && owner && !locked && !movingTopSeats ? 'draggable="true"' : ''}>
@@ -265,22 +267,6 @@ function tableMarkup(room, chairMarkup, positions) {
  </div>`;
 }
 
-function allergyReminder(people) {
- const pending = plan.provisionalAllergySeats || [];
- if (!pending.length) return '';
- const places = pending.map(id => {
-  const seat = plan.seats.find(place => place.id === id);
-  const guest = people.get(plan.assignments[id]);
-  const position = seat ? `${seat.table} · ${id}` : id;
-  return `<li>${esc(position)} · ${guest ? esc(personLabel(guest)) : 'Unassigned'} (temporary)</li>`;
- }).join('');
- return `<aside class="allergy-reminder" aria-labelledby="allergy-reminder-title">
-  <div><h2 id="allergy-reminder-title">Confirm ${pending.length} allergy ${pending.length === 1 ? 'place' : 'places'}</h2>
-   <p>Replace these placeholders with the confirmed guests once you know their names.</p><ul>${places}</ul></div>
-  <button id="review-allergies">Review allergy places</button>
- </aside>`;
-}
-
 function render() {
  roomResize.disconnect();
  if (!role) return login();
@@ -329,7 +315,6 @@ function render() {
    ${owner ? '<span id="save-status" role="status"></span><button id="retry-save" hidden>Retry save</button>' : '<span></span>'}
    <button id="warnings" ${warnings.length ? '' : 'hidden'}>View issues</button>${owner ? '<button id="recommend">Suggest a move</button>' : ''}
   </div>
-  ${owner ? allergyReminder(people) : ''}
   <div class="workspace">
    <aside>
     <details class="panel sidebar-panel" id="guest-panel" ${(guestsExpanded ?? !smallScreen.matches) ? 'open' : ''}>
@@ -402,7 +387,6 @@ function render() {
   $('#retry-save').onclick = save;
   updateSaveStatus();
   $('#auto').onclick = autoPlace;
-  if ($('#review-allergies')) $('#review-allergies').onclick = autoPlace;
   $('#share').onclick = share;
   $('#placards').onclick = () => printView(true);
   $('#add').onclick = () => details();
@@ -444,7 +428,6 @@ function render() {
   element.onclick = () => {
    if (owner && movingTopSeats) selectTopSeat(seat);
    else if (owner && paint) {
-    if (plan.provisionalAllergySeats?.includes(seat.id)) return toast('Review the allergy places before repainting this chair.');
     const seats = plan.seats.map(place => place.id === seat.id ? {...place, zone:paint} : place);
     update({...plan, seats});
    } else if (owner && selected && selected !== person) placeGuest(selected, seat.id);
@@ -512,11 +495,6 @@ function filterGuests() {
 }
 
 function emptyChair(seat) {
- if (plan.provisionalAllergySeats?.includes(seat.id)) {
-  dialog('Temporary allergy place', '<p>This chair is reserved while you confirm who needs it.</p><button id="review-empty-chair">Review allergy places</button>');
-  $('#review-empty-chair').onclick = autoPlace;
-  return;
- }
  dialog('Empty chair', `<p>${esc(seat.table)} · ${esc(seat.id)} · ${esc(zoneLabels[seat.zone])}</p>
   <button id="remove-chair">Remove chair</button>`);
  $('#remove-chair').onclick = () => {
@@ -610,8 +588,7 @@ function details(id) {
  const seat = id ? guestSeat(plan, id) : undefined;
  const fixedCentre = plan.centreGuests?.includes(id);
  const separation = new Set(person.avoid || []);
- const provisional = seat && plan.provisionalAllergySeats?.includes(seat.id);
- const zone = provisional ? owner ? 'Temporary allergy place' : 'Main area' : zoneLabels[seat?.zone];
+ const zone = zoneLabels[seat?.zone];
  const seatInfo = seat ? `<p class="muted">${esc(seat.table)} · ${esc(seat.id)} · ${esc(zone)}</p>` : '';
  dialog(id ? personLabel(person) : 'Add guest', `${seatInfo}${owner ? `<form id="personForm">
   <label>Name<input name="name" required maxlength="120" value="${esc(person.name)}"></label>
@@ -683,13 +660,12 @@ function details(id) {
   addNote(id, new FormData(event.target).get('body'));
  };
 }
-function bindGuestPicker(prefix, eligible, selectedGuests, {limit = Infinity, updateCount = () => {}} = {}) {
+function bindGuestPicker(prefix, eligible, selectedGuests, {updateCount = () => {}} = {}) {
  const search = $(`#${prefix}-search`);
  const selected = $(`#${prefix}-selected`);
  const results = $(`#${prefix}-results`);
  const guests = [...eligible].sort((first, second) => first.name.localeCompare(second.name, 'en-GB'));
  function addGuest(id) {
-  if (selectedGuests.size >= limit) return;
   selectedGuests.add(id);
   search.value = '';
   refresh();
@@ -697,15 +673,14 @@ function bindGuestPicker(prefix, eligible, selectedGuests, {limit = Infinity, up
  }
  function refresh() {
   updateCount(selectedGuests.size);
-  const full = selectedGuests.size >= limit;
   selected.innerHTML = guests.filter(person => selectedGuests.has(person.id)).map(person =>
    `<button type="button" data-guest-remove="${esc(person.id)}" aria-label="Remove ${esc(personLabel(person))}">${esc(personLabel(person))} ×</button>`).join('');
   const query = rosterNameKey(search.value);
-  const matches = query && !full ? guests.filter(person => !selectedGuests.has(person.id) &&
+  const matches = query ? guests.filter(person => !selectedGuests.has(person.id) &&
    query.split(' ').every(term => rosterNameKey(personLabel(person)).includes(term))).slice(0, 8) : [];
   results.innerHTML = matches.map(person =>
    `<button type="button" data-guest-add="${esc(person.id)}">Add ${esc(personLabel(person))}</button>`).join('')
-   || (query && !full ? '<p class="muted">No matching guests.</p>' : '');
+   || (query ? '<p class="muted">No matching guests.</p>' : '');
   selected.querySelectorAll('button').forEach(button => {
    button.onclick = () => {
     selectedGuests.delete(button.dataset.guestRemove);
@@ -932,38 +907,29 @@ function previewNewGuests(preview, text) {
 }
 function autoPlace() {
  if (!plan.people.length) return toast('Add guests first.');
- const eligible = plan.people.filter(person => !plan.centreGuests?.includes(person.id));
+ const eligible = plan.people.filter(person => person.area !== 'top');
  const selectedGuests = new Set(eligible.filter(person => person.area === 'service').map(person => person.id));
  chooseAllergyGuests(eligible, selectedGuests);
 }
 
 function chooseAllergyGuests(eligible, selectedGuests) {
- const required = demo ? Math.min(4, selectedGuests.size) : 4;
- const pending = plan.provisionalAllergySeats?.length || 0;
- const minimumConfirmed = pending ? required - pending : required;
  dialog('Auto place · Allergy seating', `
   <form id="allergy-form">
-   <p>${demo ? 'Preview the compact layout for your demo guests.' : pending
-    ? 'Preview with the guests you know about. Any remaining places will keep their temporary 4 Flight placeholders.'
-    : 'Choose the four guests who need allergy seating. The preview puts one at each prong tip and one beside the far-left tip.'}</p>
-   ${!demo ? `<p id="allergy-count" role="status"></p>
-    <div id="allergy-selected" class="guest-picker-selected"></div>
-    <label>Find a guest<input id="allergy-search" type="search" autocomplete="off" placeholder="Type a name"></label>
-    <div id="allergy-results" class="guest-picker-results"></div>` : ''}
+   <p>Select the guests who need allergy seating in the prongs. You can preview with any number selected, or leave the selection empty.</p>
+   <p id="allergy-count" role="status"></p>
+   <div id="allergy-selected" class="guest-picker-selected"></div>
+   <label>Find a guest<input id="allergy-search" type="search" autocomplete="off" placeholder="Type a name"></label>
+   <div id="allergy-results" class="guest-picker-results"></div>
    <p id="allergy-error" role="alert"></p>
-   <button id="allergy-preview" class="primary">Preview placement</button>
+   <button class="primary">Preview placement</button>
   </form>`);
- if (!demo) bindGuestPicker('allergy', eligible, selectedGuests, {
-  limit:required,
+ bindGuestPicker('allergy', eligible, selectedGuests, {
   updateCount(count) {
-   const temporary = pending ? Math.min(pending, required - count) : 0;
-   $('#allergy-count').textContent = `${count} of ${required} guests confirmed${temporary ? ` · ${temporary} temporary` : ''}`;
-   $('#allergy-preview').disabled = count < minimumConfirmed || count > required;
+   $('#allergy-count').textContent = `${count} ${count === 1 ? 'guest' : 'guests'} selected`;
   }
  });
  $('#allergy-form').onsubmit = event => {
   event.preventDefault();
-  if (selectedGuests.size < minimumConfirmed || selectedGuests.size > required) return;
   try {
    const candidate = compactPlacement(plan, [...selectedGuests],
     layout => fitFurniture(layout, layout.doubleLimit, {alignTips:true}));
@@ -980,10 +946,9 @@ function proposal(title, candidate, goBack) {
  const changes = changed.map(seat => `<li>${esc(seat.table)} · ${esc(seat.id)} ${esc(people.get(plan.assignments[seat.id]) || 'Empty')}
   → ${esc(people.get(candidate.assignments[seat.id]) || 'Empty')}</li>`).join('');
  const allergyChairs = candidate.seats.filter(seat => seat.zone === 'service');
- const pending = candidate.provisionalAllergySeats?.length || 0;
  dialog(title, `
-  ${goBack ? `<p>${Object.keys(candidate.assignments).length} seated · ${candidate.seats.length} chairs · ${allergyChairs.length} allergy places${pending ? ` · ${pending} temporary` : ''}</p>
-   <div class="proposal-map">${layoutGraphic(candidate, true, {showTemporary:true, showAllergies:true})}</div>` : ''}
+  ${goBack ? `<p>${Object.keys(candidate.assignments).length} seated · ${candidate.seats.length} chairs · ${allergyChairs.length} allergy places</p>
+   <div class="proposal-map">${layoutGraphic(candidate, true, {showAllergies:true})}</div>` : ''}
   <p>${issues(plan).length} current issues → ${issues(candidate).length} proposed issues.</p>
   ${changes ? `<details><summary>Review ${changed.length} chair changes</summary><ul>${changes}</ul></details>` : ''}
   <p class="muted">Named separations come first. The planner also respects seating areas and tries to mix flights.</p>
@@ -1017,7 +982,7 @@ function guide() {
   <li>Codes are single-use, and your timer starts when you open the plan. Ask ${organiserName} for a new code if it expires. Permanent links work until ${organiserName} revokes them.</li>
  </ol>`);
 }
-function layoutGraphic(room, named = false, {showTemporary = false, showAllergies = false} = {}) {
+function layoutGraphic(room, named = false, {showAllergies = false} = {}) {
  const people = named ? new Map(room.people.map(person => [person.id, person])) : null;
  const chairs = room.seats.map(seat => {
   const person = people?.get(room.assignments[seat.id]);
@@ -1029,11 +994,9 @@ function layoutGraphic(room, named = false, {showTemporary = false, showAllergie
    else lines.push(word);
    return lines;
   }, []);
-  const provisional = room.provisionalAllergySeats?.includes(seat.id);
-  const allergySeat = showAllergies && seat.zone === 'service' && !provisional;
-  const temporary = showTemporary && provisional;
+  const allergySeat = showAllergies && seat.zone === 'service';
   return `<g transform="translate(${Number(seat.x)},${Number(seat.y)})">
-   <rect width="${chairWidth}" height="${chairHeight}" rx="7" fill="${allergySeat || temporary ? '#fff0d4' : 'white'}" stroke="${allergySeat || temporary ? '#aa7929' : '#8299a6'}"${temporary ? ' stroke-dasharray="5 3"' : ''}/>
+   <rect width="${chairWidth}" height="${chairHeight}" rx="7" fill="${allergySeat ? '#fff0d4' : 'white'}" stroke="${allergySeat ? '#aa7929' : '#8299a6'}"/>
    ${named ? lines.slice(0, 3).map((line, index) => `<text x="${chairWidth / 2}" y="${18 + 12 * index}" text-anchor="middle" font-size="11">${esc(line)}</text>`).join('') : ''}
   </g>`;
  }).join('');
@@ -1088,7 +1051,89 @@ function openRoomPreview() {
  preview.showModal();
 }
 
-function printView(cards, layoutOnly = false) {
+function printName(label, width, measure) {
+ const textWidth = text => measure.measureText(text).width;
+ measure.font = '600 17px Arial, sans-serif';
+ const singleSize = Math.min(17, 17 * width / textWidth(label));
+ if (singleSize >= 15.5) return {lines:[label], size:singleSize};
+
+ const words = label.split(/\s+/);
+ const breaks = [...label.matchAll(/\s+|-/g)].map(match => {
+  const after = match.index + match[0].length;
+  return [label.slice(0, match[0] === '-' ? after : match.index), label.slice(after)];
+ }).filter(lines => lines.every(Boolean));
+ for (let size = 17; size >= 8; size -= .5) {
+  measure.font = `600 ${size}px Arial, sans-serif`;
+  const splits = breaks.map(lines => ({lines, width:Math.max(...lines.map(textWidth))}))
+   .filter(split => split.width <= width).sort((a, b) => a.width - b.width);
+  if (splits.length) return {lines:splits[0].lines, size};
+  if (size > 14 || words.some(word => textWidth(word) > width)) continue;
+  const lines = [];
+  for (const word of words) {
+   const joined = lines.length ? `${lines.at(-1)} ${word}` : '';
+   if (joined && textWidth(joined) <= width) lines[lines.length - 1] = joined;
+   else lines.push(word);
+  }
+  if (lines.length * size * 1.1 <= 46) return {lines, size};
+ }
+
+ const lines = [''];
+ for (const char of label) {
+  if (textWidth(lines.at(-1) + char) <= width) lines[lines.length - 1] += char;
+  else lines.push(char);
+ }
+ return {lines, size:Math.min(8, 46 / (lines.length * 1.1))};
+}
+
+function namedPrint(room) {
+ const measure = document.createElement('canvas').getContext('2d');
+ const people = new Map(room.people.map(person => [person.id, person]));
+ const topCount = room.seats.filter(seat => seat.side === 'top').length;
+ const topWidth = Math.min(96, 800 / Math.max(topCount, 1) - 8);
+ const chairs = room.seats.map(seat => {
+  const person = people.get(room.assignments[seat.id]);
+  const label = person ? personLabel(person) : 'Empty';
+  const width = seat.side === 'top' ? topWidth : 96;
+  const {lines, size} = printName(label, width - 10, measure);
+  const centre = chairHeight / 2;
+  return `<g class="poster-chair" transform="translate(${seat.x + chairWidth / 2} ${seat.y})">
+   <rect x="${-width / 2}" width="${width}" height="${chairHeight}" rx="5" fill="#fff" stroke="#a6aebb" stroke-width="1.15"/>
+   <text text-anchor="middle" dominant-baseline="central" fill="#182a3c" font-family="Arial, sans-serif" font-size="${size}" font-weight="600">${lines.map((line, index) =>
+    `<tspan x="0" y="${centre + (index - (lines.length - 1) / 2) * size * 1.1}">${esc(line)}</tspan>`).join('')}</text>
+  </g>`;
+ }).join('');
+ const {outline, seams} = tridentDrawing(room.tables);
+ const joins = room.tables.filter(table => table.group !== 'Top table' && table.number === 1);
+ const lines = [...seams, ...joins.map(table => [table.x, table.y, table.x + table.width, table.y])];
+ const top = Math.min(...room.seats.map(seat => seat.y), ...room.tables.map(table => table.y));
+ const bottom = Math.max(...room.seats.map(seat => seat.y + chairHeight), ...room.tables.map(table => table.y + table.height));
+ const scale = Math.min(1.064, 1042 / (bottom - top));
+ const title = room.title.toLocaleUpperCase('en-GB');
+ measure.font = '700 21px Arial, sans-serif';
+ const tracking = title.length > 32 ? 1.5 : 4.7;
+ const titleWidth = measure.measureText(title).width;
+ const titleSize = Math.min(21, (725 - tracking * title.length) / titleWidth * 21);
+ return `<div class="named-poster">
+  <img class="poster-frame" src="${new URL('./print-frame.webp', import.meta.url)}" alt="">
+  <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1527" viewBox="0 0 1080 1527"
+   role="img" aria-labelledby="poster-title">
+   <text x="540" y="126" text-anchor="middle" fill="#87364a" font-family="Arial, sans-serif"
+    font-size="${titleSize}" font-weight="700" letter-spacing="${tracking}">${esc(title)}</text>
+   <text id="poster-title" x="540" y="204" text-anchor="middle" fill="#223952" font-family="Georgia, serif"
+    font-size="70" font-weight="600">Seating Plan</text>
+   <path d="M411 247h105m48 0h105M409 1415h103m56 0h103" stroke="#8c9ca9" stroke-width="1.3"/>
+   <path d="M540 241.5l4.2 5.5-4.2 5.5-4.2-5.5ZM540 1410l4 5-4 5-4-5Z" fill="#87364a"/>
+   <g class="poster-room" transform="translate(540 312) scale(${scale}) translate(${-roomWidth / 2} ${-top})">
+    <path d="${outline}" fill="#e6ebf0" stroke="#526a7e" stroke-width="2.4" stroke-linejoin="round"/>
+    <g class="poster-seams" stroke="#7e91a4" stroke-width="1.55">${lines.map(([x1, y1, x2, y2]) =>
+     `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`).join('')}</g>
+    ${chairs}
+   </g>
+  </svg>
+ </div>`;
+}
+
+async function printView(cards, layoutOnly = false) {
  $('#printout')?.remove();
  const section = document.createElement('section');
  section.id = 'printout';
@@ -1108,18 +1153,28 @@ function printView(cards, layoutOnly = false) {
    sheets.push(`<div class="card-sheet">${cards}</div>`);
   }
   section.innerHTML = sheets.join('');
- } else {
-  const title = layoutOnly ? 'Table layout' : plan.title;
-  const summary = layoutOnly ? `${furnitureCounts(room.tables)} · ${room.seats.length} chairs` :
-   `Seating plan · ${Object.keys(plan.assignments).length} seated`;
+ } else if (layoutOnly) {
+  const summary = `${furnitureCounts(room.tables)} · ${room.seats.length} chairs`;
   section.className = 'print-plan';
   section.innerHTML = `<div class="print-plan-heading">
    <span class="print-star" aria-hidden="true">✦</span>
-   <div><h1>${esc(title)}</h1><p>${esc(summary)}</p></div>
+   <div><h1>Table layout</h1><p>${esc(summary)}</p></div>
    <span class="print-star" aria-hidden="true">✦</span>
-  </div><div class="print-plan-diagram">${layoutGraphic(room, !layoutOnly)}</div>`;
+  </div><div class="print-plan-diagram">${layoutGraphic(room)}</div>`;
+ } else {
+  section.className = 'named-print';
+  section.innerHTML = namedPrint(room);
  }
  document.body.append(section);
+ const frame = section.querySelector('.poster-frame');
+ if (frame) {
+  try {
+   await frame.decode();
+  } catch {
+   frame.remove();
+  }
+  if (!section.isConnected) return;
+ }
  window.print();
 }
 window.addEventListener('afterprint', () => $('#printout')?.remove());
@@ -1144,7 +1199,7 @@ setInterval(async () => {
   const nextComments = data.comments || [];
   const changed = data.version !== version || JSON.stringify(nextComments) !== JSON.stringify(comments);
   if (data.version !== version) {
-   plan = joinedRoom(data.plan);
+   plan = loadRoom(data.plan);
    savedPlan = plan;
    version = data.version;
    undoHistory.length = 0;

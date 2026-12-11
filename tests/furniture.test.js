@@ -144,64 +144,50 @@ test('the compact preview seats 61 people in 61 chairs with four allergy places 
   other.prongRow === seat.prongRow && other.chair !== seat.chair));
  assert.match(tridentDrawing(preview.tables).outline, /^M100 106 H900 V168 .* H100 Z$/);
 
- const provisional = structuredClone(original);
- const leftGuest = provisional.assignments['1-19'];
- const rightGuest = provisional.assignments['3-18'];
- provisional.assignments['3-19'] = rightGuest;
- delete provisional.assignments['3-18'];
- provisional.seats.find(seat => seat.id === '1-19').zone = 'service';
- provisional.provisionalAllergySeats = ['1-19', '3-19'];
- provisional.people.filter(person => [leftGuest, rightGuest].includes(person.id)).forEach(person => {
-  person.rank = 'Cdt';
-  person.flight = '4';
- });
- const pending = compactPlacement(provisional, allergyIds.slice(0, 2),
-  room => fitFurniture(room, room.doubleLimit, {alignTips:true}), random());
- assert.equal(pending.seats.length, 61);
- assert.equal(Object.keys(pending.assignments).length, 61);
- assert.equal(pending.people.filter(person => person.area === 'service').length, 2);
- assert.deepEqual(pending.provisionalAllergySeats.map(id => pending.assignments[id]), [leftGuest, rightGuest]);
- assert.deepEqual(pending.provisionalAllergySeats.map(id => pending.seats.find(seat => seat.id === id).chair), ['left', 'south']);
- assert.deepEqual(issues(pending), []);
-
- const changedTop = reconfigureSeats(pending, [19, 19, 17], 8, ['service', 'service', 'service'],
-  next => fitTopTable(next, pending));
+ const changedTop = reconfigureSeats(preview,
+  ['Prong 1', 'Prong 2', 'Prong 3'].map(prong => preview.seats.filter(seat => seat.table === prong).length),
+  8, ['service', 'service', 'service'], next => fitTopTable(next, preview));
  assert.equal(changedTop.seats.filter(seat => seat.side === 'top').length, 8);
- assert.deepEqual(changedTop.seats.filter(seat => seat.side !== 'top'), pending.seats.filter(seat => seat.side !== 'top'));
- assert.deepEqual(changedTop.tables.filter(table => table.id !== 'head'), pending.tables.filter(table => table.id !== 'head'));
- assert.deepEqual(centreSeats(changedTop).map(seat => changedTop.assignments[seat.id]), pending.centreGuests);
- assert.deepEqual(changedTop.provisionalAllergySeats, pending.provisionalAllergySeats);
+ assert.deepEqual(changedTop.seats.filter(seat => seat.side !== 'top'), preview.seats.filter(seat => seat.side !== 'top'));
+ assert.deepEqual(changedTop.tables.filter(table => table.id !== 'head'), preview.tables.filter(table => table.id !== 'head'));
+ assert.deepEqual(centreSeats(changedTop).map(seat => changedTop.assignments[seat.id]), preview.centreGuests);
 });
 
-test('provisional chairs keep reminders separate from confirmed allergy requirements', () => {
+test('the compact preview accepts any number of allergy guests and legacy temporary chairs can be edited', () => {
  const room = fitFurniture(blank());
- const temporary = room.seats.find(seat => seat.id === '1-15');
- const tip = room.seats.find(seat => seat.id === '3-17');
- temporary.zone = 'service';
- room.provisionalAllergySeats = [temporary.id, tip.id];
- room.people = [{...guest('placeholder-one', 'main', '4'), rank:'Cdt'}, {...guest('placeholder-two', 'main', '4'), rank:'Cdt'},
-  guest('other-one'), guest('other-two'), guest('confirmed-one', 'service'), guest('confirmed-two', 'service')];
- room.assignments = {[temporary.id]:'placeholder-one', [tip.id]:'placeholder-two',
-  '1-17':'confirmed-one', '2-17':'confirmed-two', '2-1':'other-one', '2-2':'other-two'};
+ const tip = room.seats.find(seat => seat.id === '1-17');
+ const people = Array.from({length:20}, (_, index) => guest(`guest-${index}`));
+ room.people = people;
+ room.assignments = {[tip.id]:people[0].id, '3-17':people[1].id};
+ room.provisionalAllergySeats = [tip.id, '3-17'];
 
- assert.deepEqual(issues(room), []);
- const suggested = optimise(room, random());
- assert.equal(suggested.assignments[temporary.id], 'placeholder-one');
- assert.equal(suggested.assignments[tip.id], 'placeholder-two');
- assert.throws(() => reconfigureSeats(room, [12, 17, 17], 6, ['service', 'service', 'service'], fitFurniture),
-  /Confirm the allergy places/);
- assert.throws(() => compactPlacement(room, ['confirmed-one'], fitFurniture), /at least 2 confirmed guests/);
+ const edited = reconfigureSeats(room, [12, 17, 16], 6, ['', 'service', ''], fitFurniture);
+ assert.ok(edited.seats.every(seat => seat.id !== tip.id));
 
- const partlyConfirmed = compactPlacement(room, ['confirmed-one', 'confirmed-two', 'placeholder-one'], fitFurniture, random());
- assert.equal(partlyConfirmed.provisionalAllergySeats.length, 1);
- assert.equal(partlyConfirmed.assignments[partlyConfirmed.provisionalAllergySeats[0]], 'placeholder-two');
- assert.equal(partlyConfirmed.people.find(person => person.id === 'placeholder-one').area, 'service');
+ for (const count of [0, 1, 2, 5, people.length]) {
+  const selection = people.slice(0, count).map(person => person.id);
+  const preview = compactPlacement(room, selection, fitFurniture, random());
+  const serviceSeats = preview.seats.filter(seat => seat.zone === 'service');
+  assert.equal(preview.seats.length, people.length);
+  assert.equal(Object.keys(preview.assignments).length, people.length);
+  assert.deepEqual(new Set(serviceSeats.map(seat => preview.assignments[seat.id])), new Set(selection));
+  assert.deepEqual(issues(preview), []);
+ }
+ assert.deepEqual(room.provisionalAllergySeats, [tip.id, '3-17']);
+});
 
- const confirmed = compactPlacement(room, ['confirmed-one', 'confirmed-two', 'other-one', 'other-two'], fitFurniture, random());
- assert.equal(confirmed.provisionalAllergySeats, undefined);
- assert.deepEqual(room.provisionalAllergySeats, [temporary.id, tip.id]);
- assert.equal(confirmed.people.find(person => person.id === 'placeholder-one').area, 'main');
- assert.equal(confirmed.people.find(person => person.id === 'placeholder-two').area, 'main');
+test('an allergy guest can use their existing locked chair in a compact preview', () => {
+ const room = fitFurniture({...blank(), seats:layout([5, 5, 5], 0, ['service', 'service', 'service'])});
+ room.people = room.seats.map(seat => guest(seat.id, seat.zone));
+ room.assignments = Object.fromEntries(room.people.map(person => [person.id, person.id]));
+ const chair = room.seats.find(seat => seat.id === '1-1');
+ chair.locked = true;
+ const selection = [...room.people.filter(person => person.area === 'service').map(person => person.id), chair.id];
+
+ const preview = compactPlacement(room, selection, fitFurniture, random());
+ assert.equal(preview.assignments[chair.id], chair.id);
+ assert.equal(preview.seats.find(seat => seat.id === chair.id).zone, 'service');
+ assert.deepEqual(issues(preview), []);
 });
 
 test('a tip guest can move into an open side position with their seating area and chair count preserved', () => {

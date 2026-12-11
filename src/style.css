@@ -110,22 +110,6 @@ header {
 .good { background: var(--success-soft); border-color: #d4e2d6; color: var(--success); }
 .attention { background: var(--warning-soft); border-color: var(--warning-line); color: var(--warning); }
 #save-status { display: inline; color: var(--muted); }
-.allergy-reminder {
- display: flex;
- flex-wrap: wrap;
- align-items: center;
- justify-content: space-between;
- gap: 8px 16px;
- margin-bottom: 14px;
- padding: 10px 13px;
- background: var(--warning-soft);
- border: 1px solid #e4d3ae;
- border-left: 3px solid #a8854d;
- border-radius: 8px;
-}
-.allergy-reminder h2 { margin: 0 0 3px; font-size: 15px; color: var(--warning); }
-.allergy-reminder p, .allergy-reminder ul { margin: 3px 0; font-size: 13px; }
-.allergy-reminder ul { padding-inline-start: 19px; }
 
 .more-actions { position: relative; }
 .more-menu {
@@ -287,7 +271,6 @@ textarea { resize: vertical; min-height: 75px; }
 .seat-lock svg { width: 10px; height: 10px; }
 .seat.fixed-chair { padding-inline-end: 16px; }
 .seat.allergy-seat:not(.invalid) { border-top: 2px solid #a98244; }
-.seat.provisional-chair { background: var(--warning-soft); border: 1px dashed #9e7941; }
 .seat.empty-seat { background: #f7f8f4; border-style: dashed; color: var(--muted); justify-content: center; font-size: 13px; }
 .seat.open-position { background: #ecf2f6; border: 1px dashed #7891a3; box-shadow: none; color: var(--accent);
  justify-content: center; font-size: 13px; }
@@ -464,6 +447,7 @@ dialog::backdrop { background: #172b3870; }
 }
 
 @page { size: A4 portrait; margin: 10mm; }
+@page seating-plan { size: A4 portrait; margin: 5mm; }
 @media print {
  body { background: white; color: black; font: 12pt Arial, sans-serif; }
  #app, #toast, dialog, #room-preview { display: none !important; }
@@ -471,6 +455,10 @@ dialog::backdrop { background: #172b3870; }
  #printout h1 { font-size: 20pt; }
  #printout p { font-size: 10pt; }
  #printout .layout-graphic { display: block; width: 190mm; height: auto; max-height: 245mm; }
+ #printout.named-print { page: seating-plan; }
+ .named-poster { position: relative; width: 100%; }
+ .named-poster .poster-frame { position: absolute; inset: 0; width: 100%; height: 100%; }
+ .named-poster svg { position: relative; display: block; width: 100%; height: auto; }
  #printout.print-plan { color: #263c34; }
  .print-plan-heading { display: flex; justify-content: center; align-items: center; gap: 6mm;
   text-align: center; padding: 2.5mm 0 3mm; border-top: .65mm double #315846; border-bottom: .25mm solid #a78550; }
