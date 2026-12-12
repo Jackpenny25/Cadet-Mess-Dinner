@@ -77,7 +77,11 @@ begin
  delete from dinner_private.plan_versions where id in (
   select id from dinner_private.plan_versions where label is null order by saved_at desc offset 30
  );
- update dinner_private.plan set document=next_document,version=version+1 returning * into current_plan;
+ -- API sessions use safeupdate, even for the single-row dinner plan.
+ update dinner_private.plan as p set document=next_document, version=p.version+1
+  where p.id=current_plan.id and p.version=current_plan.version
+  returning p.* into current_plan;
+ if not found then raise exception 'The seating plan changed before the save completed.'; end if;
  return jsonb_build_object('version',current_plan.version);
 end;
 $$;
