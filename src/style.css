@@ -288,7 +288,7 @@ textarea { resize: vertical; min-height: 75px; }
 .seat.fixed-chair { padding-inline-end: 16px; }
 .seat.allergy-seat:not(.invalid) { border-top: 2px solid #a98244; }
 .seat.empty-seat { background: #f7f8f4; border-style: dashed; color: var(--muted); justify-content: center; font-size: 13px; }
-.seat.open-position { background: #ecf2f6; border: 1px dashed #7891a3; box-shadow: none; color: var(--accent);
+.seat.open-position { background:#f0faf7; border:1.5px dashed #347568; box-shadow:none; color:#205d54;
  justify-content: center; font-size: 13px; }
 .seat.open-position:hover { background: #dce8f1; border-color: var(--accent); }
 .seat.invalid { border-color: #ac5860; background: var(--error-soft); color: var(--error); }
@@ -552,6 +552,13 @@ header .more-actions summary { border-color:#64819c; }
 .mix th,.mix td { text-align:center; padding:8px; border-bottom:1px solid var(--line); }
 .mix th:first-child { text-align:left; }
 .piles { display:grid; grid-template-columns:1fr 1fr; gap:4px; }
+#relocate { padding:10px 0; margin:10px 0; border-block:1px solid var(--line); }
+.chair-actions { margin-top:14px; }
+#remove-chair { color:var(--error); }
+.piles.wide { grid-template-columns:1fr; }
+#card-output .actions { margin:12px 0; }
+#card-output a { padding:10px; color:var(--accent); }
+#card-output .open-pdf { color:white; background:var(--accent); text-decoration:none; border-radius:6px; }
 .piles span { border:1px solid var(--line-strong); text-align:center; padding:6px; }
 #card-form label { font-size:16px; }
 #custom-cards { margin-top:8px; }
@@ -604,7 +611,7 @@ header .more-actions summary { border-color:#64819c; }
 
 @page { size: A4 portrait; margin: 10mm; }
 @page seating-plan { size: A4 portrait; margin: 0; }
-@page placards { size: A4 portrait; margin: 0; }
+
 @media print {
  body { background: white; color: black; font: 12pt Arial, sans-serif; }
  #app, #toast, dialog, #room-preview { display: none !important; }
@@ -624,41 +631,5 @@ header .more-actions summary { border-color:#64819c; }
  .print-star { color: #875044; font-size: 13pt; }
  .print-plan-diagram { padding-top: 3mm; }
  #printout .print-plan-diagram .layout-graphic { max-height: 242mm; }
- #printout.cards { page: placards; }
- .card-sheet {
-  display: grid;
-  grid-template: repeat(3,minmax(0,1fr)) / repeat(2,minmax(0,1fr));
-  gap: .8mm;
-  width: 100%;
-  height: 296mm;
-  margin-inline: auto;
-  padding: 5mm;
-  break-inside: avoid;
-  break-after: page;
- }
- .card-sheet:last-child { break-after: auto; }
- .card { display: grid; grid-template-rows: repeat(2,minmax(0,1fr)); border: .2mm solid #87939c; break-inside: avoid; }
- .card-face {
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 4mm;
-  border-top: .15mm dashed #98a1a8;
-  gap: 2mm;
- }
- .card-face strong { max-width: 100%; font: 600 25.5pt/1.12 "Source Serif 4", Georgia, serif; }
- .card-face strong span { display: block; }
- .card-ornament { display: block; width: 12mm; height: 3.5mm; flex: none; }
- .card-face.upside { transform: rotate(180deg); border: 0; }
- .fine-card { grid-template-rows:repeat(2,minmax(0,1fr)); color:#172d45; }
- .fine-card > div { padding:4mm 6mm; display:flex; flex-direction:column; }
- .fine-card h3 { margin:0 0 1mm; font:600 14pt "Source Serif 4", Georgia, serif; }
- .fine-card strong { font:600 12pt/1.1 "Source Sans 3",sans-serif; overflow-wrap:anywhere; }
- #printout .fine-card p { margin:1.2mm 0; font-weight:600; }
- .writing-lines { flex:1; display:grid; grid-template-rows:1fr 1fr; }
- .writing-lines span { border-bottom:.2mm solid #9cabb7; }
- .card-sheet.reverse .card { border-color:transparent; }
  * { print-color-adjust: exact; -webkit-print-color-adjust:exact; }
 }

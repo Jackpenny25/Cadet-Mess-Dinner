@@ -137,7 +137,8 @@ export function openProngPositions(room) {
  const occupied = new Set(room.seats.map(seat => `${seat.unit}/${seat.row}/${seat.chair}`));
  return prongs.flatMap(group => {
   let prongRow = 0;
-  return room.tables.filter(table => table.group === group).flatMap(table => {
+  const tables = room.tables.filter(table => table.group === group).sort((a,b) => a.y-b.y);
+  const positions = tables.flatMap(table => {
    const rows = table.type === 'double' ? 2 : 1;
    return Array.from({length:rows}, (_, row) => {
     const index = prongRow++;
@@ -150,6 +151,13 @@ export function openProngPositions(room) {
     });
    }).flat();
   });
+  const last = tables.at(-1);
+  if (last && !room.seats.some(seat => seat.table === group && seat.side === 'end')) {
+   positions.push({key:last.id+'/tip', table:group, unit:last.id, side:'end', chair:'south',
+    index:prongRow, prongRow:prongRow-1, x:last.x+last.width/2-chairWidth/2,
+    y:last.y+last.height+37-chairHeight/2});
+  }
+  return positions;
  });
 }
 

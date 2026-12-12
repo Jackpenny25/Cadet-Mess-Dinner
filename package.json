@@ -1,1 +1,1 @@
-{"name":"mess-dinner","version":"1.0.0","private":true,"type":"module","scripts":{"test":"node --test","start":"node scripts/serve.mjs","build":"node scripts/build.mjs"}}
+{"name":"mess-dinner","version":"1.0.0","private":true,"type":"module","scripts":{"test":"node --test","prestart":"npm run build","start":"node scripts/serve.mjs","build":"node scripts/build.mjs"},"dependencies":{"@pdf-lib/fontkit":"1.1.1","esbuild":"0.28.2","pdf-lib":"1.17.1"}}

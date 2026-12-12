@@ -1,7 +1,7 @@
-import {cutStacks, reverseSheet, walkingOrder} from './placards.js';
+import {cutStacks, walkingOrder} from './placards.js';
 import {accessMenu} from './access-menu.js';
 import {blank, autoPlacement, acrossAisle, neighbours, separationRules, guestSeat, issues, move, moveToOpenPosition, parseRoster, rankCorrections,
- ranks, recommendation, reconfigureSeats, reservedCentreSeat, rosterNameKey, setCentreGuests, swapTopSeats, zoneLabels} from './planner.js';
+ ranks, recommendation, reconfigureSeats, reservedCentreSeat, rosterNameKey, placeChair, removeChair, setServiceSeat, swapTopSeats, zoneLabels} from './planner.js';
 import {chairHeight, chairWidth, fitFurniture, fitTopTable, furnitureCounts, joinedRoom, openProngPositions, prongs, roomWidth, tridentDrawing} from './furniture.js';
 import {config} from './config.js';
 const organiserName = 'FS Penny';
@@ -213,7 +213,7 @@ function drawTables(room, {showTypes = false, showLabels = true} = {}) {
 }
 
 function roomMarkup(room, chairMarkup, positions) {
- const height = Math.max(...room.seats.map(s => s.y + 66), ...room.tables.map(t => t.y+t.height+10));
+ const height = Math.max(...positions.map(s => s.y + 66), ...room.tables.map(t => t.y+t.height+10));
  const verticalScale = .55;
  const tables = new Map(room.tables.map(table => [table.id, table]));
  const topXs = room.seats.filter(seat => seat.side === 'top').map(seat => seat.x).sort((a, b) => a - b);
@@ -292,7 +292,8 @@ function render() {
  const infoById = guestInfoLabels(owner);
  if (!people.has(selected)) selected = '';
  const room = joinedRoom(plan);
- const open = owner && selected ? openProngPositions(room) : [];
+ const editingChairs = owner && editingRoom && !movingTopSeats && !paint && !selected;
+ const open = owner && (selected || editingChairs) ? openProngPositions(room) : [];
  const openByKey = new Map(open.map(position => [position.key, position]));
  const positions = [...room.seats, ...open];
  const showRoom = mapView === 'room' || (!mapView && !smallScreen.matches);
@@ -301,8 +302,8 @@ function render() {
  const guestFilter = $('#search')?.value || '';
  const chairMarkup = seat => {
   if (seat.key) {
-   const label = `Open position · ${seat.table} · ${seat.chair} side · row ${seat.prongRow + 1}`;
-   return `<button class="seat open-position" data-side="${esc(seat.chair)}" data-open-position="${esc(seat.key)}" aria-label="${esc(label)}" title="${esc(label)}">+ Place</button>`;
+   const label = `Open position · ${locationLabel(seat)}`;
+   return `<button class="seat open-position" data-side="${esc(seat.chair)}" data-open-position="${esc(seat.key)}" aria-label="${esc(label)}" title="${esc(label)}">${selected ? '+ Place' : seat.side === 'end' ? '+ Add tip' : '+ Add'}</button>`;
   }
   const person = people.get(plan.assignments[seat.id]);
   return seatMarkup(seat, person, flagged.has(person?.id), owner, infoById.get(person?.id));
@@ -315,8 +316,12 @@ function render() {
  const tools = owner && toolsOpen ? `<div class="chair-toolbar">
   <button id="layout">Table layout</button>
   <button id="move-seats" aria-pressed="${movingTopSeats}">Move top-table chairs</button>
-  <label>Paint seats<select id="paint"><option value="">Off</option>${areaOptions(paint)}</select></label>
+  <label>Mark chairs<select id="paint"><option value="">Off</option>
+   <option value="main" ${paint === 'main' ? 'selected' : ''}>Main area</option>
+   <option value="service" ${paint === 'service' ? 'selected' : ''}>Allergies</option>
+  </select></label>
   <button id="finish-layout">Done</button>
+  ${editingChairs ? `<p class="muted"><strong>${open.length} free ${open.length === 1 ? 'position' : 'positions'}</strong> · Tap + Add for a chair. Tap a chair to move, remove or mark it for allergies. Use Table layout for more tables or top chairs.</p>` : ''}
   ${movingTopSeats ? '<p class="muted">Select two top-table chairs to swap their positions.</p>' : ''}
  </div>` : '';
  const directory = `<aside class="panel directory">
@@ -440,6 +445,9 @@ function render() {
   $('#auto').onclick = autoPlace;
   $('#edit-room').onclick = () => {
    editingRoom = !toolsOpen;
+   if (editingRoom && !showRoom) focusTable = openProngPositions(room)[0]?.table || focusTable;
+   inspected = '';
+   guestsExpanded = false;
    paint = '';
    selected = '';
    firstTopSeat = '';
@@ -459,7 +467,6 @@ function render() {
   $('#finish-layout').onclick = () => $('#edit-room').click();
   $('#paint').onchange = event => {
    paint = event.target.value;
-   if (!paint) return;
    movingTopSeats = false;
    firstTopSeat = '';
    selected = '';
@@ -488,11 +495,13 @@ function render() {
   element.onclick = () => {
    if (owner && movingTopSeats) selectTopSeat(seat);
    else if (owner && paint) {
-    const seats = plan.seats.map(place => place.id === seat.id ? {...place, zone:paint} : place);
-    update({...plan, seats});
-   } else if (owner && selected && selected !== person) placeGuest(selected, seat.id);
+    if (seat.side === 'top') return toast('Choose a prong chair.');
+    if (person) return editChair(seat);
+    update(setServiceSeat(plan,seat.id,paint === 'service'));
+   } else if (editingChairs) editChair(seat);
+   else if (owner && selected && selected !== person) placeGuest(selected, seat.id);
    else if (person) inspectGuest(person);
-   else if (owner) emptyChair(seat);
+   else if (owner) editChair(seat);
   };
   if (owner && !movingTopSeats) {
    element.ondragstart = event => event.dataTransfer.setData('text/plain', person || '');
@@ -508,6 +517,7 @@ function render() {
   button.onclick = () => {
    const position = openByKey.get(button.dataset.openPosition);
    try {
+    if (editingChairs) return update(placeChair(plan,position));
     const next = moveToOpenPosition(plan, selected, position);
     if (next === plan) return toast('This guest or position is unavailable.');
     confirmMove(next, selected);
@@ -606,6 +616,7 @@ function personPanel(person, nearby, people, owner) {
   <div class="panel-actions">
    ${owner && !person.absent && !fixed && !seat?.locked ? '<button class="primary" id="start-move">Move or swap</button>' : ''}
    <button id="edit-person">${owner ? 'Edit guest & notes' : 'Guest & notes'}</button>
+   ${owner && seat && seat.side !== 'top' ? '<button id="edit-chair">Edit chair & allergy seating</button>' : ''}
    ${owner && seat && !fixed ? `<button id="lock-guest">${seat.locked ? 'Unlock' : 'Lock'} seat</button>` : ''}
    ${owner && !fixed && !seat?.locked ? `<button id="attendance">${person.absent ? 'Mark attending' : 'Mark absent'}</button>` : ''}
    ${role === 'owner' ? '<button id="reprint">Reprint card</button>' : ''}
@@ -621,6 +632,9 @@ function inspectGuest(id) {
  const seat = guestSeat(plan,id);
  if (selected && selected !== id && seat) return placeGuest(selected,seat.id);
  inspected = id;
+ editingRoom = false;
+ movingTopSeats = false;
+ paint = '';
  guestsExpanded = false;
  if (seat) focusTable = seat.table;
  render();
@@ -630,6 +644,7 @@ function inspectGuest(id) {
 }
 
 function startMove(id) {
+ editingRoom = false;
  selected = id;
  inspected = '';
  guestsExpanded = false;
@@ -649,6 +664,7 @@ function bindPanel(person,owner) {
  if ($('#reprint')) $('#reprint').onclick = () => cardOptions(person.id);
  if (!owner) return;
  if ($('#start-move')) $('#start-move').onclick = () => startMove(person.id);
+ if ($('#edit-chair')) $('#edit-chair').onclick = () => editChair(guestSeat(plan,person.id));
  if ($('#lock-guest')) $('#lock-guest').onclick = () => {
   const seat = guestSeat(plan,person.id);
   update({...plan,seats:plan.seats.map(place => place === seat ? {...place, locked:!place.locked} : place)});
@@ -672,21 +688,50 @@ function filterGuests() {
  document.querySelectorAll('.guest').forEach(guest => guest.hidden = !ids.has(guest.dataset.person));
 }
 
-function emptyChair(seat) {
- dialog('Empty chair', `<p>${esc(seat.table)} · ${esc(seat.id)} · ${esc(zoneLabels[seat.zone])}</p>
-  <button id="remove-chair">Remove chair</button>`);
- $('#remove-chair').onclick = () => {
-  const top = plan.seats.filter(place => place.side === 'top');
-  if (seat.side === 'top' && top.length <= (plan.centreGuests?.length || 1)) {
-   return toast('Keep enough top-table chairs for the current layout.');
-  }
-  if (plan.assignments[seat.id] || seat.locked || reservedCentreSeat(plan, seat.id)) return;
-  const next = {...plan, seats:plan.seats.filter(place => place.id !== seat.id)};
+function editChair(seat) {
+ const occupant = plan.people.find(person => person.id === plan.assignments[seat.id]);
+ const top = seat.side === 'top';
+ const fixed = reservedCentreSeat(plan,seat.id);
+ const available = top ? [] : openProngPositions(plan);
+ const service = seat.zone === 'service';
+ const enableService = paint ? paint === 'service' : !service || (occupant && occupant.area !== seat.zone);
+ const heading = occupant ? personLabel(occupant) : 'Empty chair';
+ dialog(heading,`
+  <p>${esc(locationLabel(seat))} · ${esc(zoneLabels[seat.zone])}${seat.locked || fixed ? ' · Locked' : ''}</p>
+  ${top ? '' : `<button id="set-service" class="primary">${enableService ? 'Make allergy seat' : 'Return to main seating'}</button>
+   <p class="muted">Updates the chair${occupant ? ' and its guest' : ''} together. Dietary notes and chair locks stay in place.</p>`}
+  ${available.length ? `<form id="relocate">
+   <label>Move this chair${occupant ? ' and guest' : ''} to<select id="destination" required>
+    <option value="">Choose a free position…</option>
+    ${available.map((position,i) => `<option value="${i}">${esc(locationLabel(position))}</option>`).join('')}
+   </select></label>
+   <button>Move chair${seat.locked ? ' and keep lock' : ''}</button>
+  </form>` : ''}
+  <div class="actions chair-actions">
+   ${occupant && !fixed && !seat.locked ? '<button id="move-occupant">Move or swap guest</button>' : ''}
+   ${fixed ? '<p>Change the centre pair in Table layout first.</p>' :
+    seat.locked ? '<button id="unlock-chair">Unlock chair</button>' : '<button id="remove-chair">Remove chair</button>'}
+  </div><p id="chair-error" role="alert"></p>`);
+ if ($('#set-service')) $('#set-service').onclick = () => update(setServiceSeat(plan,seat.id,enableService));
+ if ($('#move-occupant')) $('#move-occupant').onclick = () => startMove(occupant.id);
+ if ($('#unlock-chair')) $('#unlock-chair').onclick = () =>
+  update({...plan,seats:plan.seats.map(item => item === seat ? {...item,locked:false} : item)});
+ if ($('#relocate')) $('#relocate').onsubmit = event => {
+  event.preventDefault();
+  const destination = available[Number($('#destination').value)];
+  if (seat.locked && !confirm(`Move this locked chair to ${locationLabel(destination)} and keep it locked there?`)) return;
   try {
-   update(setCentreGuests(next, next.centreGuests || []));
-  } catch (error) {
-   toast(error.message);
-  }
+   const next = placeChair(plan,destination,seat.id);
+   focusTable = destination.table;
+   if (occupant) confirmMove(next,occupant.id,() => editChair(seat));
+   else update(next);
+  } catch (error) { $('#chair-error').textContent = error.message; }
+ };
+ if ($('#remove-chair')) $('#remove-chair').onclick = () => {
+  if (occupant && !confirm(`Remove this chair? ${heading} will stay on the guest list as unseated.`)) return;
+  try {
+   update(removeChair(plan,seat.id));
+  } catch (error) { $('#chair-error').textContent = error.message; }
  };
 }
 
@@ -699,13 +744,13 @@ function placeGuest(person, seatId) {
  confirmMove(next,person);
 }
 
-function confirmMove(next,id) {
+function confirmMove(next,id,chooseAgain = () => startMove(id)) {
  const key = issue => JSON.stringify([issue.person,issue.other].sort());
  const before = new Set(issues(plan).filter(issue => issue.type === 'separation').map(key));
  const conflicts = issues(next).filter(issue => issue.type === 'separation' && !before.has(key(issue)));
  const apply = () => {
   selected = '';
-  inspected = id;
+  inspected = editingRoom ? '' : id;
   focusTable = guestSeat(next,id)?.table || focusTable;
   update(next);
   if (smallScreen.matches) $('.person-panel')?.scrollIntoView({block:'start'});
@@ -716,7 +761,7 @@ function confirmMove(next,id) {
   ${conflicts.map(issue => `<p>${esc(issue.text)}</p>`).join('')}</div>
   <div class="actions"><button id="different" class="primary">Choose another seat</button>
    <button id="override">Move anyway</button><button id="cancel-swap">Cancel</button></div>`);
- $('#different').onclick = () => startMove(id);
+ $('#different').onclick = chooseAgain;
  $('#override').onclick = apply;
  $('#cancel-swap').onclick = () => { selected = ''; render(); };
 }
@@ -1409,10 +1454,11 @@ async function share(){return accessMenu({rpc,dialog,toast,esc,demo,dirty});}
 function guide() {
  if (role === 'owner') return dialog('Organiser guide', `<ol class="guide-steps">
   <li>Find a guest by name. Choose <strong>Move or swap</strong>, then search for another guest or tap a chair. You can undo the last 20 changes in this session.</li>
+  <li>In <strong>Edit layout</strong>, tap a dashed position to add a chair, or tap a chair to move it with its guest, change allergy seating or remove it.</li>
   <li>Open <strong>Guests</strong> to add names or keep a group apart. Mark a guest absent from their panel to keep their details and free their seat.</li>
   <li>Check special service and seating conflicts in the Auto place preview. Start with minimal changes to keep the current layout.</li>
   <li>Use <strong>More</strong> to check flight mixing, save a named version and finalise seating. Reopen the plan there to make changes.</li>
-  <li>Use <strong>Print</strong> for the seating plan and name cards. For fines, test pages 1 and 2 on one sheet before printing the rest.</li>
+  <li>Use <strong>Print</strong> for the seating plan and name cards. Choose Create A4 PDF, open the file and print at actual size. For fines, test pages 1 and 2 on one sheet before printing the rest.</li>
   <li>Reviewers can see special-service markers and review comments. Keep private information in organiser and dietary notes.</li>
  </ol>`);
  dialog('NCO quick guide', `<ol class="guide-steps">
@@ -1480,7 +1526,7 @@ function openRoomPreview() {
  };
  $('#room-print').onclick = async () => {
   if (document.fullscreenElement === surface) await document.exitFullscreen();
-  printView(false, true);
+  printView(true);
  };
  $('#room-close').onclick = () => preview.close();
  document.addEventListener('fullscreenchange', updateFullscreen);
@@ -1599,12 +1645,29 @@ function cardOptions(initialId) {
     <button type="button" id="add-custom">Add custom card</button>
     <div id="custom-cards" class="guest-picker-selected"></div>
    </div>
+   <label>A4 sheet layout<select id="card-size">
+    <option value="6">6 folded cards · 2 across, 3 down</option>
+    <option value="3">3 wide cards · 6 printed faces</option>
+   </select></label>
    <label><input type="checkbox" id="fines"> Print a fines form on the reverse</label>
-   <p id="duplex-info" class="muted" hidden>Print double-sided on A4, flip on the long edge, at 100% scale. Front and back pages alternate. The backs are mirrored by column. Test pages 1 and 2 on one sheet first.</p>
+   <p id="duplex-info" class="muted" hidden>Print double-sided on A4, flip on the long edge, at 100% scale. Front and back pages alternate. Each back has space for the fine reason and suggested forfeit, without names. Test pages 1 and 2 on one sheet first.</p>
    <div id="cut-guide"></div>
-   <button class="primary" id="print-cards">Print cards</button>
+   <button class="primary" id="print-cards">Create A4 PDF</button>
+   <div id="card-output" role="status"></div>
   </form>`);
  const mode = $('#card-mode');
+ const capacity = () => Number($('#card-size').value);
+ const output = $('#card-output');
+ const submit = $('#print-cards');
+ let url, revision = 0;
+ function resetOutput() {
+  revision++;
+  if (url) URL.revokeObjectURL(url);
+  url = null;
+  output.replaceChildren();
+  submit.hidden = false;
+ }
+ $('#dialog').addEventListener('close',resetOutput,{once:true});
  if (initialId || !all.length) mode.value = 'selected';
  const chosen = () => {
   const pending = $('#custom-name').value.trim();
@@ -1612,16 +1675,17 @@ function cardOptions(initialId) {
    ...(pending ? [{name:pending,rank:''}] : [])];
  };
  function refresh() {
+  resetOutput();
   $('#card-selection').hidden = mode.value === 'all';
   const count = chosen().length;
   $('#print-cards').disabled = !count;
   $('#duplex-info').hidden = !$('#fines').checked;
-  const {sheets, ranges} = cutStacks(chosen());
+  const {sheets, ranges} = cutStacks(chosen(), capacity());
   $('#cut-guide').innerHTML = count ? `<p>${count} cards · ${sheets.length} A4 ${sheets.length === 1 ? 'sheet' : 'sheets'}</p>
    ${mode.value === 'all' ? `<details><summary>Cutting and setup guide</summary>
-    <div class="piles">${ranges.map((range,i) => `<span>Pile ${i+1}<br>${range}</span>`).join('')}</div>
+    <div class="piles ${capacity()===3 ? 'wide' : ''}">${ranges.map((range,i) => `<span>Pile ${i+1}<br>${range}</span>`).join('')}</div>
     <ol><li>Stack the sheets face up in print order, first sheet on top.</li>
-    <li>Cut along the solid borders through the stack. Discard blank pieces. Keep pile 1 on top, followed by piles 2 to 6.</li>
+    <li>Cut along the solid borders through the stack. Discard blank pieces. Keep pile 1 on top, followed by piles 2 to ${capacity()}.</li>
     <li>Face the battle flag. Start at the top table from left to right. For each prong, starting on the left, walk down its left side, round the tip and back up the right. Fold each card on its dashed line.</li></ol>
    </details>` : ''}` : '';
   $('#custom-cards').innerHTML = custom.map((person,i) =>
@@ -1630,6 +1694,7 @@ function cardOptions(initialId) {
  bindGuestPicker('cards', plan.people, selection, {updateCount:refresh});
  mode.onchange = refresh;
  $('#fines').onchange = refresh;
+ $('#card-size').onchange = refresh;
  $('#add-custom').onclick = () => {
   const input = $('#custom-name');
   if (!input.value.trim()) return input.focus();
@@ -1649,39 +1714,39 @@ function cardOptions(initialId) {
   custom.splice(Number(event.target.dataset.custom), 1);
   refresh();
  };
- $('#card-form').onsubmit = event => {
+ $('#card-form').onsubmit = async event => {
   event.preventDefault();
-  if (chosen().length) printView(true, false, chosen(), $('#fines').checked);
+  const guests = chosen();
+  if (!guests.length || submit.disabled) return;
+  const options = {fines:$('#fines').checked, capacity:capacity()};
+  const current = revision;
+  submit.disabled = true;
+  output.textContent = 'Preparing your cards…';
+  try {
+   const [{cardPDF},font] = await Promise.all([
+    import('./card-pdf.js'),
+    fetch(new URL('./fonts/SourceSerif4-Semibold.ttf',import.meta.url))
+   ]);
+   if (!font.ok) throw Error('Font unavailable');
+   const bytes = await cardPDF(guests,options,await font.arrayBuffer());
+   if (current !== revision || !output.isConnected) return;
+   url = URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+   submit.hidden = true;
+   output.innerHTML = `<div class="actions">
+    <a class="open-pdf" href="${url}" target="_blank" rel="noopener">Open PDF to print</a>
+    <a href="${url}" download="name-cards${options.fines ? '-with-fines' : ''}.pdf">Download PDF</a>
+   </div><p>On iPhone, open the PDF and choose Share → Print. Select A4, one PDF page per side${options.fines ? ', double-sided on the long edge' : ', single-sided'}.</p>`;
+   output.scrollIntoView({block:'nearest'});
+  } catch {
+   if (current === revision) output.textContent = 'Could not prepare the PDF. Check your connection and try again.';
+  } finally {
+   if (current === revision) submit.disabled = false;
+  }
  };
  refresh();
 }
 
-function placardSheets(guests, fines) {
- const measure = document.createElement('canvas').getContext('2d');
- const {sheets} = cutStacks(guests);
- function card(person, reverse) {
-  if (!person) return '<div class="unused" aria-hidden="true"></div>';
-  const label = [person.rank, person.name].filter(Boolean).join(' ');
-  if (reverse) return `<article class="card fine-card">
-   <div><h3>Mess dinner fine</h3><strong>${esc(label)}</strong>
-    <p>Forfeit reason</p><div class="writing-lines"><span></span><span></span></div></div>
-   <div><p>Suggested forfeit</p><div class="writing-lines"><span></span><span></span></div></div>
-  </article>`;
-  const printLabel = printName(label, measure, {width:329, height:110, maxSize:34, family:printSerif});
-  const face = nameCardFace(person.rank || 'Cdt', printLabel);
-  return `<article class="card">
-   <div class="card-face upside" aria-hidden="true">${face}</div>
-   <div class="card-face">${face}</div>
-  </article>`;
- }
- return sheets.map(sheet => {
-  const front = `<div class="card-sheet">${sheet.map(person => card(person,false)).join('')}</div>`;
-  const back = fines ? `<div class="card-sheet reverse">${reverseSheet(sheet).map(person => card(person,true)).join('')}</div>` : '';
-  return front + back;
- }).join('');
-}
-
-async function printView(cards, layoutOnly = false, guests = [], fines = false) {
+async function printView(layoutOnly = false) {
  $('#printout')?.remove();
  const section = document.createElement('section');
  section.id = 'printout';
@@ -1694,10 +1759,7 @@ async function printView(cards, layoutOnly = false, guests = [], fines = false) 
   if (!section.isConnected) return;
  }
  const room = joinedRoom(plan);
- if (cards) {
-  section.className = 'cards';
-  section.innerHTML = placardSheets(guests, fines);
- } else if (layoutOnly) {
+ if (layoutOnly) {
   const summary = `${furnitureCounts(room.tables)} · ${room.seats.length} chairs`;
   section.className = 'print-plan';
   section.innerHTML = `<div class="print-plan-heading">
@@ -1722,13 +1784,6 @@ async function printView(cards, layoutOnly = false, guests = [], fines = false) 
 }
 window.addEventListener('afterprint', () => $('#printout')?.remove());
 
-function nameCardFace(rank, {lines, size}) {
- return `<svg class="card-ornament" viewBox="0 0 48 14" aria-hidden="true">
-  <path d="M24 1v12M18.8 4l10.4 6m-10.4 0l10.4-6" fill="none" stroke="#526a7e" stroke-width="1.3" stroke-linecap="round"/>
-  <path d="m8 3 3 4-3 4-3-4Zm32 0 3 4-3 4-3-4Z" fill="#87364a"/>
- </svg>
- <strong class="rank-${esc(rank)}" style="font-size:${size}px">${lines.map(line => `<span>${esc(line)}</span>`).join('')}</strong>`;
-}
 function tick(){if(!expiry||demo)return;const seconds=Math.ceil((new Date(expiry)-Date.now())/1000);if(seconds<=0){clear();login();toast(`Your review session has ended. Ask ${organiserName} for a new code.`);return;}if($('#timer'))$('#timer').textContent=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} remaining`;}
 setInterval(tick, 1000);
 setInterval(async () => {

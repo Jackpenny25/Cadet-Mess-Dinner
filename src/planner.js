@@ -311,24 +311,63 @@ export function move(plan, person, seat) {
  return {...plan, assignments:moveAssignments(plan.assignments, person, seat)};
 }
 
-export function moveToOpenPosition(plan, personId, {key, ...position}) {
- const person = plan.people.find(guest => guest.id === personId);
- const from = guestSeat(plan, personId);
- if (!person || person.absent || from?.locked || reservedCentreSeat(plan, from?.id)) return plan;
- if (plan.seats.some(seat => seat.unit === position.unit && seat.row === position.row && seat.chair === position.chair)) return plan;
- const seats = plan.seats.filter(seat => seat !== from || seat.side === 'top');
+// Keep the physical furniture and every other seat fixed, even when there are gaps.
+export function placeChair(plan, {key, ...position}, sourceId) {
+ const source = sourceId && plan.seats.find(seat => seat.id === sourceId);
+ if (sourceId && (!source || source.side === 'top')) throw Error('Choose a prong chair to move.');
+ if (plan.seats.some(seat => seat.table === position.table && seat.chair === position.chair &&
+  (position.side === 'end' || seat.prongRow === position.prongRow))) throw Error('Position already occupied.');
+ const seats = plan.seats.filter(seat => seat !== source);
  if (seats.length >= 200) throw Error('The plan can hold up to 200 chairs.');
  const ids = new Set(seats.map(seat => seat.id));
  const prefix = position.table.at(-1);
- let number = position.prongRow * 2 + (position.side === 'right' ? 2 : 1);
+ let number = position.prongRow * 2 + (position.side === 'end' ? 3 : position.side === 'right' ? 2 : 1);
  while (ids.has(`${prefix}-${number}`)) number++;
  const id = `${prefix}-${number}`;
- const seat = {...position, id, zone:person.area === 'service' ? 'service' : 'main'};
- const index = seats.findIndex(existing => existing.table === seat.table && (existing.side === 'end' ||
-  existing.prongRow > seat.prongRow || (existing.prongRow === seat.prongRow && existing.chair === 'right')));
- const nextProng = seats.findIndex(existing => existing.side !== 'top' && existing.table > seat.table);
- seats.splice(index >= 0 ? index : nextProng >= 0 ? nextProng : seats.length, 0, seat);
- return {...plan, seats, assignments:moveAssignments(plan.assignments, personId, id)};
+ const seat = {...position, id, zone:source?.zone || 'main'};
+ if (source?.locked) seat.locked = true;
+ const order = place => place.side === 'end' ? Infinity : place.prongRow*2 + Number(place.chair === 'right');
+ const index = seats.findIndex(existing => existing.side !== 'top' &&
+  (existing.table > seat.table || (existing.table === seat.table && order(existing) > order(seat))));
+ seats.splice(index < 0 ? seats.length : index,0,seat);
+ const assignments = {...plan.assignments};
+ if (source && assignments[source.id]) {
+  const guest = assignments[source.id];
+  delete assignments[source.id];
+  assignments[id] = guest;
+ }
+ return {...plan,seats,assignments};
+}
+
+export function moveToOpenPosition(plan, personId, position) {
+ const person = plan.people.find(guest => guest.id === personId);
+ const from = guestSeat(plan, personId);
+ if (!person || person.absent || from?.locked || reservedCentreSeat(plan, from?.id)) return plan;
+ const next = placeChair(plan,position,from?.side === 'top' ? undefined : from?.id);
+ const added = next.seats.find(seat => !plan.seats.includes(seat));
+ added.zone = person.area === 'service' ? 'service' : 'main';
+ return {...next, assignments:moveAssignments(next.assignments,personId,added.id)};
+}
+
+export function removeChair(plan,id) {
+ const seat = plan.seats.find(chair => chair.id === id);
+ if (!seat || seat.locked || reservedCentreSeat(plan,id)) throw Error('Unlock this chair first.');
+ if (plan.seats.length <= 1) throw Error('Keep at least one chair.');
+ if (seat.side === 'top' && plan.seats.filter(place => place.side === 'top').length <= (plan.centreGuests?.length || 1)) {
+  throw Error('Keep enough top-table chairs for the current layout.');
+ }
+ const assignments = {...plan.assignments};
+ delete assignments[id];
+ return setCentreGuests({...plan,seats:plan.seats.filter(place => place !== seat),assignments},plan.centreGuests || []);
+}
+
+export function setServiceSeat(plan,id,enabled) {
+ const seat = plan.seats.find(place => place.id === id);
+ if (!seat || seat.side === 'top') throw Error('Choose a prong chair.');
+ const area = enabled ? 'service' : 'main';
+ return {...plan,
+  seats:plan.seats.map(place => place === seat ? {...place,zone:area} : place),
+  people:plan.people.map(person => person.id === plan.assignments[id] ? {...person,area} : person)};
 }
 
 function scoring(plan, preserve = false) {
