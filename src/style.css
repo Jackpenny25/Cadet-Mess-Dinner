@@ -566,7 +566,19 @@ header .more-actions summary { border-color:#64819c; }
 .chair-list:not(.head-chairs) .seat[data-side=left] { grid-column:1; }
 .chair-list:not(.head-chairs) .seat[data-side=right] { grid-column:2; }
 .chair-list:not(.head-chairs) .seat[data-side=south] { grid-column:1 / -1; width:50%; justify-self:center; }
+#zoom-room { display:none; }
 @media (max-width:1000px) {
+ .entrance:has(#zoom-room) { height:44px; }
+ #zoom-room { display:block; position:absolute; right:8px; padding:6px 12px; }
+ .room-map.fit-room { min-width:0; }
+ .fit-room .room-label { font-size:clamp(8px,2.1vw,14px); line-height:1.12; text-wrap:balance; min-height:22px; display:grid; place-items:center; }
+ .fit-room .room-place .seat { padding:3px 1px; gap:1px; font-size:clamp(9px,2.3vw,13px); }
+ .fit-room .room-place .guest-name strong { font-size:clamp(8px,2.18vw,13px); line-height:1.06; }
+ .fit-room .seat .guest-note-mark,.fit-room .seat .seat-lock { position:absolute; top:1px; right:1px; width:8px; height:8px; }
+ .fit-room .seat .guest-note-mark { top:auto; bottom:1px; }
+ .fit-room .seat .guest-note-mark svg,.fit-room .seat .seat-lock svg { width:7px; height:7px; }
+ .fit-room .seat .flight-rail { flex-basis:2px; height:18px; }
+
  header { gap:8px; padding:7px 12px; flex-wrap:wrap; }
  header .brand { font-size:19px; }
  header .badge { display:none; }

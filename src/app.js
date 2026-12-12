@@ -15,7 +15,7 @@ let savedPlan = plan, saveTimer, savePromise, unconfirmedSave, saveError = '', s
 const undoHistory = [];
 const smallScreen = matchMedia('(max-width: 700px)');
 const roomResize = new ResizeObserver(([entry]) => positionRoom(entry.target));
-let mapView, focusTable = 'Top table', guestsExpanded = false, inspected = '', colourFlights = true, editingRoom = false;
+let mapView = 'room', enlarged = false, focusTable = 'Top table', guestsExpanded = false, inspected = '', colourFlights = true, editingRoom = false;
 smallScreen.addEventListener('change', () => { if (role && !$('#dialog')?.open && !$('#room-preview')?.open) render(); });
 const hash=new URLSearchParams(location.hash.slice(1));if(hash.has('link')){reviewLink=hash.get('link');reviewSession='';sessionStorage.setItem('dinner:reviewLink',reviewLink);sessionStorage.removeItem('dinner:reviewSession');history.replaceState(null,'',location.pathname+location.search);}
 function toast(message){$('#toast').textContent=message;setTimeout(()=>$('#toast').textContent='',6000);}
@@ -33,7 +33,7 @@ async function api(path, body) {
  return data;
 }
 async function rpc(action,payload={}){return api('/rest/v1/rpc/dinner_api',{action,payload:{...payload,session:reviewSession,name:payload.name??reviewName}});}
-function clear(){inspected="";guestsExpanded=false;editingRoom=false;paint="";demoVersions=[];reviewSession='';sessionStorage.removeItem('dinner:reviewSession');plan=blank();resetPersistence();comments=[];role='';expiry=null;selected='';suggestion=null;movingTopSeats=false;firstTopSeat='';$('#printout')?.remove();$('#room-preview')?.close();render();}
+function clear(){mapView='room';enlarged=false;inspected="";guestsExpanded=false;editingRoom=false;paint="";demoVersions=[];reviewSession='';sessionStorage.removeItem('dinner:reviewSession');plan=blank();resetPersistence();comments=[];role='';expiry=null;selected='';suggestion=null;movingTopSeats=false;firstTopSeat='';$('#printout')?.remove();$('#room-preview')?.close();render();}
 function login() {
  $('#app').innerHTML = `<main class="welcome">
   <div class="welcome-identity">
@@ -220,7 +220,7 @@ function roomMarkup(room, chairMarkup, positions) {
  const topWidth = Math.min(128, ...topXs.slice(1).map((x, index) => x - topXs[index] - 5));
  const {labels} = tridentDrawing(room.tables);
  return `<div class="map-scroll" tabindex="0" aria-label="Room map, scroll to see all tables">
-  <div class="map room-map" style="height:${Math.ceil(height * verticalScale)}px">
+  <div class="map room-map ${enlarged ? 'enlarged' : 'fit-room'}" style="height:${Math.ceil(height * verticalScale)}px">
    <svg class="room-tables" viewBox="0 0 ${roomWidth} ${height}" preserveAspectRatio="none" aria-hidden="true">${drawTables(room, {showLabels:false})}</svg>
    ${labels.map(label => `<span class="room-label" data-room-x="${label.x}" data-room-width="${label.text === 'Top table' ? 132 : 86}"
     style="top:${Math.round(label.y * verticalScale) - 11}px">${esc(roomNames[label.text] || label.text)}</span>`).join('')}
@@ -296,7 +296,7 @@ function render() {
  const open = owner && (selected || editingChairs) ? openProngPositions(room) : [];
  const openByKey = new Map(open.map(position => [position.key, position]));
  const positions = [...room.seats, ...open];
- const showRoom = mapView === 'room' || (!mapView && !smallScreen.matches);
+ const showRoom = mapView === 'room';
  const mapScroll = $('.map-scroll');
  const mapOffset = [mapScroll?.scrollLeft || 0, mapScroll?.scrollTop || 0];
  const guestFilter = $('#search')?.value || '';
@@ -374,7 +374,9 @@ function render() {
     <div class="orientation"><span>← Staff entrance</span>⚑ Battle flag
      <button id="view-mode">${showRoom ? 'Table view' : 'Room map'}</button></div>
     ${showRoom ? roomMarkup(room, chairMarkup, positions) : tableMarkup(room, chairMarkup, positions)}
-    <div class="entrance">↓ Main entrance</div>
+    <div class="entrance">↓ Main entrance
+     ${showRoom ? `<button id="zoom-room" aria-pressed="${enlarged}">${enlarged ? 'Fit room' : 'Zoom in'}</button>` : ''}
+    </div>
     <div class="status ${warnings.length ? 'attention' : 'good'}">
      <strong>${Object.keys(plan.assignments).length} of ${activeCount} seated</strong>
      ${canManage ? '<span id="save-status" role="status"></span><button id="retry-save" hidden>Retry save</button>' : ''}
@@ -418,6 +420,15 @@ function render() {
  }
  const scroll = $('.map-scroll');
  if (scroll) [scroll.scrollLeft, scroll.scrollTop] = mapOffset;
+ if ($('#zoom-room')) $('#zoom-room').onclick = () => {
+  enlarged = !enlarged;
+  render();
+  const map = $('.map-scroll');
+  const guest = $('.room-map .focused') || $('.room-map .selected');
+  const centre = guest ? guest.parentElement.offsetLeft + guest.offsetWidth/2 : map.scrollWidth/2;
+  map.scrollLeft = centre - map.clientWidth/2;
+  $('#zoom-room').focus({preventScroll:true});
+ };
  $('#view-mode').onclick = () => {
   mapView = showRoom ? 'tables' : 'room';
   render();
